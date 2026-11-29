@@ -366,6 +366,26 @@ function I.Install(R, H)
     local N = require("NobleNext")
     local AIO, prefix = N.AIO, C.AIO_PREFIX
     local reads, pending, equipment = {}, {}, {}
+    -- The DM items tab re-reads the whole equipment snapshot whenever the target changes or the
+    -- panel is refreshed. Cache that snapshot briefly per target and drop it on every write, so a
+    -- just-committed grade/enchant is never masked by the previous reply.
+    local states, STATE_TTL = {}, 2000
+    local function StateKey(target)
+        return target and R.NormalizeWireGuid(target:GetGUID())
+    end
+    local function CachedState(target, now)
+        local key = StateKey(target)
+        local entry = key and states[key]
+        if entry and now >= entry.at and now - entry.at < STATE_TTL then return entry.value end
+    end
+    local function InvalidateState(target)
+        local key = StateKey(target)
+        if key then states[key] = nil end
+    end
+    local function InvalidateStateGuid(guid)
+        local key = R.NormalizeWireGuid(guid)
+        if key then states[key] = nil end
+    end
     S.WithEquipment, S.CanonicalProfile = I.WithEquipment, I.BaseProfile
 
     -- Item GUIDs may be reused after a restart once their rows are gone; drop stale properties first.
@@ -451,6 +471,7 @@ function I.Install(R, H)
             if entry.owner == key then cache[guid] = nil end
         end
         equipment[key], reads[key] = nil, nil
+        InvalidateState(player)
     end
 
     local ReadNative
@@ -579,6 +600,8 @@ function I.Install(R, H)
         end
         if not applied then return Done(false, "apply_failed") end
         target:SaveToDB()
+        -- Any later snapshot of this target must observe the stored grade/enchant.
+        InvalidateState(target)
         N.Log("RPS_Combat", "item_enchant:" .. Id(player) .. ":" .. Id(target) .. ":" .. tostring(item:GetGUID())
             .. ":" .. operation .. ":" .. tostring(socket or 0) .. ":" .. tostring(value))
         R.SyncPlayerState(target)
@@ -599,6 +622,9 @@ function I.Install(R, H)
 
     -- Equipment snapshot of a player for the DM items tab: bag 255, slots 0..18.
     function I.EnchantState(target)
+        local now = GetCurrTime()
+        local cached = CachedState(target, now)
+        if cached then return cached end
         local slots = {}
         for slot = 0, 18 do
             local item = target:GetItemByPos(255, slot)
@@ -609,13 +635,28 @@ function I.Install(R, H)
                     gemSlots = GemSlots(item), enchant = ids[1], gems = {ids[2], ids[3], ids[4]}}
             end
         end
-        return {target = R.NormalizeWireGuid(target:GetGUID()), name = target:GetName(), slots = slots}
+        local state = {target = R.NormalizeWireGuid(target:GetGUID()), name = target:GetName(), slots = slots}
+        local key = StateKey(target)
+        if key then states[key] = {at = now, value = state} end
+        return state
     end
 
     function H.RequestItemEnchantState(player, targetGuid, requestId)
-        if not N.HasStaffPermission(player) then return end
+        local serial = C.Integer(requestId, 1, 2147483647) and requestId or nil
+        -- The panel waits for an ItemEnchantState reply; answer every refusal explicitly instead of
+        -- leaving it on the previous state forever.
+        local function Fail(code)
+            AIO.Handle(player, prefix, "Error", {code = code, requestId = serial})
+            Reply(player, "ItemEnchantState", {requestId = serial, state = nil, error = code})
+        end
+        if not N.HasStaffPermission(player) then return Fail("permission_denied") end
         local target = FindTarget(player, targetGuid)
-        Reply(player, "ItemEnchantState", {requestId = C.Integer(requestId, 1, 2147483647) and requestId or nil,
+        -- A cached snapshot is free; a cache miss runs a DB read per equipped slot and shares the
+        -- tooltip/read burst budget.
+        if not (target and CachedState(target, GetCurrTime())) and not AllowRead(player) then
+            return Fail("rate_limited")
+        end
+        Reply(player, "ItemEnchantState", {requestId = serial,
             catalog = I.EnchantCatalog(), stats = type(RpsGetItemModifierDefinitions) == "function" and RpsGetItemModifierDefinitions() or {}, gemSlots = GEM_SLOTS,
             state = target and I.EnchantState(target) or nil})
     end
@@ -673,6 +714,8 @@ function I.Install(R, H)
             end
             local currentOwner = Apply(result.guid)
             if notify then
+                -- The receipt is durable now; never replay the pre-commit snapshot.
+                InvalidateState(currentOwner)
                 Reply(player, "ItemMetadataResult", {ok = true, duplicate = duplicate == true, guid = result.guid, revision = result.revision, requestId = requestId,
                     state = currentOwner and I.EnchantState(currentOwner)})
                 player:SendBroadcastMessage("Свойства предмета сохранены. Ревизия: " .. result.revision .. ". Запрос: " .. requestId)
@@ -746,6 +789,8 @@ function I.Install(R, H)
     end
     function H.DmItemProperties(player, targetGuid, guid, slot, revision, operation, socket, values, reason, requestId)
         if not N.HasStaffPermission(player) then return end
+        -- A confirmed numeric edit must not be answered from a snapshot taken before the commit.
+        InvalidateStateGuid(targetGuid)
         local function Fail(code)
             Reply(player, "ItemMetadataResult", {ok = false, code = code, requestId = requestId})
         end

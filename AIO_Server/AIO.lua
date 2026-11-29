@@ -243,8 +243,24 @@ local xpcall = xpcall
 local loadstring = loadstring or load -- loadstring name varies with lua 5.1 and 5.2
 local unpack = unpack or table.unpack -- unpack place varies with lua 5.1 and 5.2
 -- server client compatibility
-local AIO_GetTime = os and os.time or function() return GetTime()*1000 end
-local AIO_GetTimeDiff = os and os.difftime or function(_now, _then) return _now-_then end
+-- Every AIO timestamp is in milliseconds: AIO_MSG_CACHE_TIME, AIO_MSG_CACHE_DELAY
+-- and AIO_UI_INIT_DELAY are ms values, CreateLuaEvent takes ms and the client
+-- OnUpdate handler works in ms, so all clocks are normalized to ms here.
+-- os.time() returns whole seconds and os.difftime() would read ms timestamps as
+-- seconds (yielding a diff 1000x too small), so neither can be used directly.
+local AIO_GetTime
+if type(GetCurrTime) == "function" then
+    -- Eluna world state: GetCurrTime() is getMSTime(), i.e. milliseconds.
+    AIO_GetTime = function() return GetCurrTime() end
+elseif os and os.time then
+    -- Plain Lua / map state without the Eluna global: seconds -> milliseconds.
+    AIO_GetTime = function() return os.time() * 1000 end
+else
+    -- WoW client: GetTime() is in seconds -> milliseconds.
+    AIO_GetTime = function() return GetTime() * 1000 end
+end
+-- Timestamps are already in the same unit (ms), so a plain subtraction is right.
+local AIO_GetTimeDiff = function(now, then_) return now - then_ end
 
 -- boolean value to define whether we are on server or client side
 local AIO_SERVER = type(GetLuaEngine) == "function"
@@ -371,7 +387,7 @@ local function AIO_extractN(...)
 end
 
 -- Calls function f with parameters ... with pcall
--- Shows errors with print or AIO_debug
+-- Shows errors with print (server always prints to the server console)
 local function AIO_pcall(f, ...)
     assert(type(f) == 'function')
     if not AIO_ENABLE_PCALL then
@@ -385,16 +401,20 @@ local function AIO_pcall(f, ...)
     end
     if not data[2] then
         if AIO_SERVER then
-            AIO_debug(data[3])
+            -- Server side handler errors must never be silent: a failing handler
+            -- would otherwise go unnoticed when AIO_ENABLE_DEBUG_MSGS is disabled.
+            -- Always report them to the server console, and add the current
+            -- traceback when AIO_ENABLE_TRACEBACK did not already capture one.
+            local errmsg = tostring(data[3])
+            if not AIO_ENABLE_TRACEBACK and type(debug) == 'table' and type(debug.traceback) == 'function' then
+                errmsg = errmsg.."\n"..tostring(debug.traceback("", 2))
+            end
+            print("[AIO] Server handler error: "..errmsg)
         else
-            if AIO_ERROR_LOG then
-                AIO.Handle("AIO", "Error", data[3])
-            end
-            if AIO_ENABLE_TRACEBACK then
-                _ERRORMESSAGE(data[3])
-            else
-                print(data[3])
-            end
+            -- NobleNextLua keeps AIO_Server/AIO.lua as a server-only copy, so this
+            -- client-side error branch is unreachable. Client error output
+            -- (including _ERRORMESSAGE) lives in Addons/AIO_Client/AIO.lua.
+            print(data[3])
         end
         return
     end
@@ -403,12 +423,20 @@ end
 
 -- Reads a file at given absolute or relative to server root path
 -- and returns the full file contents as a string
+-- Returns nil and the error message instead of erroring out when the file
+-- can not be opened (for example a wrong cwd or a misconfigured path).
 local function AIO_ReadFile(path)
     AIO_debug("Reading a file")
     assert(type(path) == 'string', "#1 string expected")
-    local f = assert(io.open(path, "rb"))
-    local str = f:read("*all")
+    local f, err = io.open(path, "rb")
+    if not f then
+        return nil, err
+    end
+    local str, readerr = f:read("*all")
     f:close()
+    if str == nil then
+        return nil, readerr or "failed to read file contents"
+    end
     return str
 end
 
@@ -857,9 +885,23 @@ function AIO.AddAddon(path, name)
         if AIO_MAIN_LUA_STATE then
             path = path or debug.getinfo(2, 'S').source:sub(2)
             name = name or match(path, "([^/]*)$")
-            local code = AIO_ReadFile(path)
-            AIO.AddAddonCode(name, code)
+            -- Read the addon file without letting a bad path abort the whole
+            -- lua_scripts bootstrap: report the exact path and error, then skip.
+            local ok, code, err = pcall(AIO_ReadFile, path)
+            if not ok then
+                code, err = nil, code
+            end
+            if not code then
+                print("[AIO] Failed to load client addon file '"..tostring(path).."': "..tostring(err))
+                return false
+            end
+            local registered, registererr = pcall(AIO.AddAddonCode, name, code)
+            if not registered then
+                print("[AIO] Failed to register client addon '"..tostring(name).."' from file '"..tostring(path).."': "..tostring(registererr))
+                return false
+            end
             AIO_debug("Added addon path&name:", path, name)
+            return true
         end
         return true
     end
@@ -978,253 +1020,36 @@ if AIO_SERVER then
 
         RegisterServerEvent(30, ONADDONMSG)
 
-        for k,v in ipairs(GetPlayersInWorld()) do
-            AIO.Handle(v, "AIO", "ForceReload")
+        -- Deferred on purpose: this file is pulled in with require("AIO") from
+        -- 00_NobleNext.lua BEFORE the NobleNextLua modules call AIO.AddAddon()
+        -- for their client-side UI files. Sending ForceReload synchronously here
+        -- would ask every client to reload before those addons are registered,
+        -- so the addon list the client receives would be incomplete.
+        -- CreateLuaEvent fires the loop on the world update loop, after script
+        -- registration, when the addon order is complete.
+        if type(CreateLuaEvent) == "function" then
+            CreateLuaEvent(function()
+                for _, player in ipairs(GetPlayersInWorld()) do
+                    AIO.Handle(player, "AIO", "ForceReload")
+                end
+            end, 500, 1)
+        else
+            -- Fallback for environments without Eluna scheduling support.
+            for _, player in ipairs(GetPlayersInWorld()) do
+                AIO.Handle(player, "AIO", "ForceReload")
+            end
         end
     end
 
 else
 
-    -- A shorthand for sending a message for a handler.
-    function AIO.Handle(name, handlername, ...)
-        assert(name ~= nil, "#1 expected not nil")
-        return AIO.Msg():Add(name, handlername, ...):Send()
-    end
-
-    -- Key is a key for a variable in the global table _G
-    -- The variable is stored when the player logs out and will be restored
-    -- when he logs back in before the addon codes are run
-    -- these variables are account bound
-    function AIO.AddSavedVar(key)
-        assert(key ~= nil, "#1 table key expected")
-        AIO_SAVEDVARS[key] = true
-    end
-
-    -- Key is a key for a variable in the global table _G
-    -- The variable is stored when the player logs out and will be restored
-    -- when he logs back in before the addon codes are run
-    -- these variables are character bound
-    function AIO.AddSavedVarChar(key)
-        assert(key ~= nil, "#1 table key expected")
-        AIO_SAVEDVARSCHAR[key] = true
-    end
-
-    AIO_FRAMEPOSITIONS = AIO_FRAMEPOSITIONS or {}
-    AIO.AddSavedVar("AIO_FRAMEPOSITIONS")
-    AIO_FRAMEPOSITIONSCHAR = AIO_FRAMEPOSITIONSCHAR or {}
-    AIO.AddSavedVarChar("AIO_FRAMEPOSITIONSCHAR")
-    -- Makes the frame save it's position over relog
-    -- If char is true, the position saving is character bound, otherwise account bound
-    function AIO.SavePosition(frame, char)
-        assert(frame:GetName(), "Called AIO.SavePosition on a nameless frame")
-        local store = char and AIO_FRAMEPOSITIONSCHAR or AIO_FRAMEPOSITIONS
-        if not store[frame:GetName()] then
-            store[frame:GetName()] = {}
-        end
-        LibWindow.RegisterConfig(frame, store[frame:GetName()])
-        LibWindow.RestorePosition(frame)
-        LibWindow.SavePosition(frame)
-        table.insert(AIO_SAVEDFRAMES, frame)
-    end
-
-    -- A client side event handler
-    -- Passes the incoming message to AIO message handler if it is valid
-    local function ONADDONMSG(self, event, prefix, msg, Type, sender)
-    local send = strsplit("-",sender,2)
-    local name = strsplit("-",UnitName("player"),2)
-        if prefix == AIO_ServerPrefix then
-            if event == "CHAT_MSG_ADDON" and send == name then
-                -- Normal AIO message handling from addon messages
-                AIO_HandleIncomingMsg(ssub(msg, 6,7), sender)
-            end
-        end
-    end
-    local MsgReceiver = CreateFrame("Frame")
-    MsgReceiver:RegisterEvent("CHAT_MSG_ADDON")
-    MsgReceiver:RegisterEvent("CHAT_MSG_ADDON_LOGGED")
-    MsgReceiver:RegisterEvent("BN_CHAT_MSG_ADDON")
-    MsgReceiver:RegisterEvent("CHAT_MSG_WHISPER")    
-    MsgReceiver:RegisterEvent("CHAT_MSG_BN_WHISPER")   
-    MsgReceiver:RegisterEvent("CHAT_MSG_BN_WHISPER_PLAYER_OFFLINE")   
-    MsgReceiver:RegisterEvent("CHAT_MSG_WHISPER_INFORM")
-    MsgReceiver:RegisterEvent("CHAT_MSG_SYSTEM") 
-    MsgReceiver:SetScript("OnEvent", ONADDONMSG)
-
-    -- A block handler for Init name, checks the version number and errors out if needed
-    -- On wrong version prevents handling any more messages
-    -- Stores new and changed addons to cache and runs the addons from cache
-    -- Also removes removed and outdated addons
-    local function RunAddon(name)
-        -- Check if code is compressed and uncompress if needed
-        local code = AIO_sv_Addons[name] and AIO_sv_Addons[name].code
-        assert(code, "Addon doesnt exist")
-        local compression, compressedcode = ssub(code, 1, 1), ssub(code, 2)
-        if compression == AIO_Compressed then
-            compressedcode = assert(lualzw.decompress(compressedcode))
-        end
-        assert(loadstring(compressedcode, name))()
-    end
-    function AIO_HANDLERS.Init(player, version, N, addons, cached)
-        if(AIO_VERSION ~= version) then
-            AIO_INITED = true
-            -- stop handling any incoming messages
-            AIO_HandleBlock = function() end
-            print("You have AIO version "..AIO_VERSION.." and the server uses "..(version or "nil")..". Get the same version")
-            return
-        end
-
-        assert(type(N) == 'number')
-        assert(type(addons) == 'table')
-        assert(type(cached) == 'table')
-
-        local validAddons = {}
-        for i = 1, N do
-            local name
-            if addons[i] then
-                name = addons[i].name
-                AIO_sv_Addons[name] = addons[i]
-                validAddons[name] = true
-            elseif cached[i] then
-                name = cached[i]
-                validAddons[name] = true
-            else
-                error("Unexpected behavior, try /aio reset")
-            end
-
-            AIO_pcall(RunAddon, name)
-        end
-
-        local invalidAddons = {}
-        for name, data in pairs(AIO_sv_Addons) do
-            if not validAddons[name] then
-                invalidAddons[#invalidAddons+1] = name
-            end
-        end
-
-        for i = 1, #invalidAddons do
-            AIO_sv_Addons[invalidAddons[i]] = nil
-        end
-
-        AIO_INITED = true
-        print("Initialized AIO version "..AIO_VERSION..". Type '/aio help' for commands")
-    end
-
-    -- Forces reload of UI for user on next action
-    function AIO_HANDLERS.ForceReload(player)
-        local frame = CreateFrame("BUTTON")
-        frame:SetToplevel(true)
-        frame:SetFrameStrata("TOOLTIP")
-        frame:SetFrameLevel(100)
-        frame:SetAllPoints(WorldFrame)
-        -- frame.texture = frame:CreateTexture()
-        -- frame.texture:SetAllPoints(frame)
-        -- frame.texture:SetTexture(0.1, 0.1, 0.1, 0.5)
-        frame:SetScript("OnClick", ReloadUI)
-        print("AIO: Force reloading UI")
-        message("AIO: Force reloading UI")
-    end
-
-    -- Forces reset of UI for user on next action
-    function AIO_HANDLERS.ForceReset(player)
-        AIO_RESET()
-        AIO_HANDLERS.ForceReload(player)
-    end
-
-    local frame = CreateFrame("FRAME") -- Need a frame to respond to events
-    frame:RegisterEvent("ADDON_LOADED") -- Fired when saved variables are loaded
-    frame:RegisterEvent("PLAYER_LOGOUT") -- Fired when about to log out
-
-    -- message to request initialization of UI
-    function frame:OnEvent(event, addon)
-        if event == "ADDON_LOADED" and addon == "AIO_Client" then
-            -- Register addon channel on cata+
-            local _,_,_, tocversion = GetBuildInfo()
-            if tocversion and tocversion >= 40100 and C_ChatInfo.RegisterAddonMessagePrefix then
-                C_ChatInfo.RegisterAddonMessagePrefix("C"..AIO_Prefix)
-            end
-
-            -- Our saved variables are ready at this point. If there is no save, they will be nil
-            -- Must be before any other addon action like sending init request
-            if type(AIO_sv) ~= 'table' then
-                AIO_sv = {} -- This is the first time this addon is loaded; initialize the var
-            end
-            if type(AIO_sv_char) ~= 'table' then
-                AIO_sv_char = {} -- This is the first time this addon is loaded; initialize the var
-            end
-            if type(AIO_sv_Addons) ~= 'table' then
-                AIO_sv_Addons = {} -- This is the first time this addon is loaded; initialize the var
-            end
-
-            -- Restore addon saved variables to global namespace
-            -- Must be before sending init request
-            for k,v in pairs(AIO_sv) do
-                if _G[k] then
-                    AIO_debug("Overwriting global var _G["..k.."] with a saved var")
-                end
-                _G[k] = v
-            end
-            for k,v in pairs(AIO_sv_char) do
-                if _G[k] then
-                    AIO_debug("Overwriting global var _G["..k.."] with a saved character var")
-                end
-                _G[k] = v
-            end
-
-            -- Request initialization of UI if not done yet
-            -- works by timer for every second. Timer shut down after inited.
-            -- initmsg consists of the version and all known crc codes for cached addons.
-            local rem = {}
-            local addons = {}
-            for name, data in pairs(AIO_sv_Addons) do
-                if type(name) ~= 'string' or type(data) ~= 'table' or type(data.crc) ~= 'number' or type(data.code) ~= 'string' then
-                    table.insert(rem, name)
-                else
-                    addons[name] = data.crc
-                end
-            end
-            for _,name in ipairs(rem) do
-                AIO_sv_Addons[name] = nil -- remove invalid addons
-            end
-
-            local initmsg = AIO.Msg():Add("AIO", "Init", AIO_VERSION, addons)
-
-            local reset = 1
-            local timer = reset
-            local function ONUPDATE(self, diff)
-                if AIO_INITED then
-                    self:SetScript("OnUpdate", nil)
-                    initmsg = nil
-                    reset = nil
-                    timer = nil
-                    return
-                end
-                if timer < diff then
-                    initmsg:Send()
-                    timer = reset
-                    reset = reset * 1.5
-                else
-                    timer = timer - diff
-                end
-            end
-            frame:SetScript("OnUpdate", ONUPDATE)
-            -- initmsg:Send()
-        elseif event == "PLAYER_LOGOUT" then
-            -- On logout we must store all global namespace to saved vars
-            AIO_sv = {} -- discard vars that no longer exist
-            for key,_ in pairs(AIO_SAVEDVARS or {}) do
-                AIO_sv[key] = _G[key]
-            end
-            AIO_sv_char = {} -- discard vars that no longer exist
-            for key,_ in pairs(AIO_SAVEDVARSCHAR or {}) do
-                AIO_sv_char[key] = _G[key]
-            end
-
-            for k,v in ipairs(AIO_SAVEDFRAMES or {}) do
-                LibWindow.SavePosition(v)
-            end
-        end
-    end
-    frame:SetScript("OnEvent", frame.OnEvent)
+    -- NobleNextLua ships a separate client implementation in
+    -- Addons/AIO_Client/AIO.lua. This server copy must never execute the
+    -- client-side code: it depends on WoW-only APIs (CreateFrame,
+    -- SlashCmdList, ReloadUI) and on removed globals (_ERRORMESSAGE), and it
+    -- uses the client addon-message format, which would break the server Lua
+    -- state if it ever ran.
+    error("NobleNextLua/AIO_Server/AIO.lua is server-only; use Addons/AIO_Client/AIO.lua on the client.")
 end
 
 if AIO_MAIN_LUA_STATE then

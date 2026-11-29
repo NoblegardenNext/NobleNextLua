@@ -112,7 +112,11 @@ function M.GetNpcDefense(profile, statKey, rng)
 end
 
 -- Equipment hook: return {dice = "1d6", quality = 0|1} for an equipped shield.
--- Until shields are stored every Block uses the no-shield formula.
+-- Deliberately keeps returning nil: Addons/tests/fixtures/rps_combat_foundation.lua
+-- (cases.defense) pins the no-shield Block base to 1, and a profile's blockDice is
+-- persisted for every unit (default "1d4") with no shield flag, so reading it here
+-- would silently turn every Block into a shield die roll. Shield math already lives
+-- in 04_RPS_Resolver/07_RPS_Items (equipment sheet block) and is not wired in yet.
 function M.ResolveShield(profile) return nil end
 
 -- No shield: 1 + Сопротивление; shield: die + Сопротивление + quality.
@@ -260,23 +264,6 @@ function M.BroadcastUnitUpdate(unit, aio)
             end
         end
     end
-end
-
-function M.SyncTargetState(player, targetUnit, aio)
-    aio = aio or _G.AIO
-    if not player or not aio or not aio.Handle then return end
-    local unit = targetUnit or (player.GetSelection and player:GetSelection())
-    if unit and _G.RpsTargetContext and not _G.RpsTargetContext(player, unit, false) then
-        unit = nil
-    end
-    if not unit then
-        aio.Handle(player, C.AIO_PREFIX, "SyncTarget", { inSystem = false })
-        return
-    end
-    local canEdit = _G.RpsTargetContext and _G.RpsTargetContext(player, unit, true) or false
-    local payload = M.BuildUnitSyncPayload(unit, canEdit)
-    aio.Handle(player, C.AIO_PREFIX, "SyncTarget", payload)
-    aio.Handle(player, C.AIO_PREFIX, "SyncUnit", payload)
 end
 
 return M

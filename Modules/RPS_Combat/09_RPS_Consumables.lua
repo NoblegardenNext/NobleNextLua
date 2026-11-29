@@ -172,7 +172,7 @@ function I.InstallWorld(R, H)
             end)
         end, {characters=I.ReceiptStatements(requestId, signature, payload, prior)})
     end
-    H.UseConsumable = function(player, itemGuid) I.Use(player, player:GetSelection() or player, itemGuid) end
+    -- UseConsumable временно отключено от публичного AIO до появления клиентского UI.
     CreateLuaEvent(function()
         if not RpsPollConsumableUses then return end
         for _, use in ipairs(RpsPollConsumableUses()) do I.Use(use.player, use.target, use.itemGuid) end

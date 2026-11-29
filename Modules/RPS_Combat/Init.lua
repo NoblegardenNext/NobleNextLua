@@ -6,6 +6,7 @@ if N.RPS then return N.RPS end
 local C = require("Modules.RPS_Combat.00_RPS_Config")
 local S = require("Modules.RPS_Combat.01_RPS_Storage")
 local M = require("Modules.RPS_Combat.02_RPS_Combat")
+local K = require("Modules.RPS_Combat.03_RPS_Catalog")
 local R = {Config=C,Storage=S,Combat=M,PendingAttacks={},Locks={},Seen={},SpellStatuses={},LearnFailed={},
     ActionSpellStatuses={},LastReaction={}}
 N.RPS = R
@@ -224,10 +225,12 @@ local ticks={}
 local Escape=require("Core.DB").EscapeSqlString
 local function Q(value) return "'"..Escape(value or "").."'" end
 local function ReceiptSql(playerId,requestId,record,result,state)
+    local payload, why=S.EncodeReceipt(result)
+    if not payload then return nil, why or "invalid_receipt" end
     return string.format([[INSERT INTO rps_action_receipts
         (issuer_guid,request_id,signature,state,result_kind,stat_key,total,damage,attack_id,result_payload)
         VALUES (%s,%s,%s,%s,%s,%s,%d,%d,%s,%s)]],playerId,Q(requestId),Q(record.signature),Q(state),
-        Q(result.kind),Q(result.statKey),result.total or 0,result.damage or 0,Q(result.attackId),Q(assert(S.EncodeReceipt(result))))
+        Q(result.kind),Q(result.statKey),result.total or 0,result.damage or 0,Q(result.attackId),Q(payload))
 end
 local function Rate(player)
     local key=Id(player)
@@ -307,6 +310,7 @@ local function Begin(player, requestId, signature, profiles)
     seen[requestId]=record
     return record
 end
+local Abort
 local function Finish(playerGuid,requestId,record,profiles,result,extras,after)
     extras=extras or {}
     local pools={}
@@ -314,7 +318,9 @@ local function Finish(playerGuid,requestId,record,profiles,result,extras,after)
     for pool,sql in pairs(extras) do if #sql>0 then pools[pool]=true end end
     local mixed=pools.characters and pools.world
     extras[record.pool]=extras[record.pool] or {}
-    extras[record.pool][#extras[record.pool]+1]=ReceiptSql(record.issuer,requestId,record,result,mixed and "pending" or "done")
+    local receipt,receiptError=ReceiptSql(record.issuer,requestId,record,result,mixed and "pending" or "done")
+    if not receipt then Abort(Player(playerGuid),requestId,record,receiptError or "invalid_receipt"); return end
+    extras[record.pool][#extras[record.pool]+1]=receipt
     local function Complete(ok,why)
         for key in pairs(record.keys) do R.Locks[key]=nil end
         record.done,record.error,record.result=true,not ok and why or nil,result
@@ -345,7 +351,7 @@ local function Finish(playerGuid,requestId,record,profiles,result,extras,after)
         end)
     end,nil,extras)
 end
-local function Abort(player,id,record,why)
+function Abort(player,id,record,why)
     for key in pairs(record.keys) do R.Locks[key]=nil end
     record.done,record.error=true,why; Error(player,why,id)
 end
@@ -694,6 +700,7 @@ function H.RequestUnitsSync(player,guidList)
     end
 end
 H.RollStat=R.Roll
+-- Explicit attackId path: no client UI uses it yet, but the combat integration fixture does.
 H.SendDefenseReaction=R.React
 H.PerformAction=R.PerformAction
 H.DmSaveTargetStats=R.DmSave
@@ -715,6 +722,16 @@ local function Load()
     end
     local ok,why=C.LoadStatDefinitions()
     if not ok then return Fail(why or "registry_unavailable") end
+    -- Embedded catalog self-check. Broken catalog data would corrupt every roll, but
+    -- failing Load() would disable the whole system on a stale client/ship, so only warn.
+    if K and type(K.Validate)=="function" then
+        local valid, errors = pcall(K.Validate)
+        if not valid then
+            N.Log("RPS_Combat","catalog_validate_error:"..tostring(errors))
+        elseif type(errors)=="table" and #errors>0 then
+            N.Log("RPS_Combat","catalog_invalid:"..#errors..":"..table.concat(errors,","):sub(1,255))
+        end
+    end
     if #C.SpellDiagnostics>0 then
         R.degradedReason="dice_spells_unavailable:"..C.SpellDiagnosticsText()
         N.Log("RPS_Combat",R.degradedReason)
@@ -732,13 +749,19 @@ local function Load()
         or not CharDBQuery("SELECT COUNT(result_payload) FROM rps_action_receipts") then return Fail("runtime_or_receipts_schema_unavailable") end
     -- Empty SELECT cannot report success, so validate columns through COUNT.
     if not CharDBQuery("SELECT COUNT(revision),COUNT(death_outcome) FROM character_rps_stats") then return Fail("character_profile_schema_unavailable") end
-    local count=CharDBQuery("SELECT COUNT(*) FROM rps_pending_attacks")
+    -- Expired rows can never be answered again. Drop them before enforcing the cap so an
+    -- offline backlog cannot permanently disable the whole system, and never count them.
+    local pendingCutoff=os.time()-60
+    if type(CharDBExecute)=="function" then
+        CharDBExecute("DELETE FROM rps_pending_attacks WHERE expires_at < "..pendingCutoff)
+    end
+    local count=CharDBQuery("SELECT COUNT(*) FROM rps_pending_attacks WHERE expires_at >= "..pendingCutoff)
     if not count then return Fail("pending_schema_unavailable") end
     if count:GetUInt32(0)>2048 then return Fail("pending_limit_exceeded") end
     local pending={}
     if count:GetUInt32(0)>0 then
         local q=CharDBQuery([[SELECT attack_id,attacker_guid,defender_guid,attacker_name,attack_total,weapon_dice,damage_type,expires_at
-            FROM rps_pending_attacks]])
+            FROM rps_pending_attacks WHERE expires_at >= ]]..pendingCutoff)
         if not q then return Fail("pending_query_failed") end
         repeat
             local a={id=q:GetString(0),attackerGuid=C.IdString(q:GetUInt64(1)),defenderGuid=C.IdString(q:GetUInt64(2)),
@@ -803,7 +826,12 @@ end)
 RegisterPlayerEvent(4,function(_,player)
     local key=Id(player)
     R.Items.Release(player)
-    if not R.Locks["p:"..key] then S.ReleasePlayer(player) end
+    -- A commit callback that died with the session must not freeze the character forever.
+    if R.Locks["p:"..key] then
+        N.Log("RPS_Combat","lock_released_on_logout: player="..key)
+        R.Locks["p:"..key]=nil
+    end
+    S.ReleasePlayer(player)
     R.SpellStatuses[key],R.LearnFailed[key]=nil,nil
     R.ActionSpellStatuses[key],R.LastReaction[key]=nil,nil
     ticks[key]=nil
@@ -911,8 +939,20 @@ RegisterPlayerEvent(42,function(_,player,command)
 end)
 local castRejections={map_changed="Бросок отменён: смена карты",target_changed="Бросок отменён: цель изменилась",
     expired="Бросок отменён: истекло время ожидания"}
+-- A crash can leave never-answered rows behind. Clear them at most once a minute so the
+-- pending scan and the 2048 cap only ever see live attacks.
+local pendingPurgeAt=0
+local function PurgeExpiredPending()
+    local now=os.time()
+    if now<pendingPurgeAt then return end
+    pendingPurgeAt=now+60
+    if type(CharDBExecute)=="function" then
+        CharDBExecute("DELETE FROM rps_pending_attacks WHERE expires_at < "..(now-60))
+    end
+end
 CreateLuaEvent(function()
     if not R.ready then return end
+    PurgeExpiredPending()
     for _, cast in ipairs(RpsPollDiceCasts()) do
         local actionKey=C.SpellToActionKey[cast.spellId]
         if actionKey then R.CastAction(cast.player,actionKey,cast.rejected)

@@ -21,12 +21,6 @@ function ArmyHandlers.UnselectAll(player)
     end
 end
 
-function ArmyHandlers.CallTableToDel(player)
-    if _G.NobleNextArmy.OnDelete then
-        _G.NobleNextArmy.OnDelete()
-    end
-end
-
 function ArmyHandlers.CallTableToCommand(player, callType, xPos, yPos, zPos)
     if _G.NobleNextArmy.OnCommand then
         _G.NobleNextArmy.OnCommand(callType, xPos, yPos, zPos)

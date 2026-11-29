@@ -49,7 +49,7 @@ end
 
 local function IsForbiddenRadius(radius)
     local r = tonumber(radius)
-    return not r or r > MAX_RADIUS
+    return not r or r < 0 or r > MAX_RADIUS
 end
 
 local function IsForbiddenColor(color)
@@ -104,7 +104,7 @@ local function TalkingHeadRadius(player, text, unitName, creator, radius)
     if IsForbiddenRadius(radius) then return end
     local r = tonumber(radius)
 
-    local unit = player:GetSelectedUnit()
+    local unit = player:GetSelection()
     if not unit then
         player:SendBroadcastMessage(NobleNext.Color("error", "[Master]|r Не выбрана цель для TalkingHead."))
         return
@@ -112,19 +112,10 @@ local function TalkingHeadRadius(player, text, unitName, creator, radius)
 
     local players = player:GetPlayersInRange(r)
 
-    player:GossipComplete()
-    player:GossipClearMenu()
-    player:GossipMenuAddItem(0, "TalkingHead", 1, 1)
-    player:GossipSendMenu(100, unit)
     SendTalkingHead(player, text, unitName, creator)
 
     for i = 1, #players do
-        local p = players[i]
-        p:GossipComplete()
-        p:GossipClearMenu()
-        p:GossipMenuAddItem(0, "TalkingHead", 1, 1)
-        p:GossipSendMenu(100, unit)
-        SendTalkingHead(p, text, unitName, creator)
+        SendTalkingHead(players[i], text, unitName, creator)
     end
 end
 
@@ -133,19 +124,14 @@ local function TalkingHeadParty(player, text, unitName, creator)
     if not group then return end
 
     local members = group:GetMembers()
-    local unit = player:GetSelectedUnit()
+    local unit = player:GetSelection()
     if not unit then
         player:SendBroadcastMessage(NobleNext.Color("error", "[Master]|r Не выбрана цель для TalkingHead."))
         return
     end
 
     for i = 1, #members do
-        local p = members[i]
-        p:GossipComplete()
-        p:GossipClearMenu()
-        p:GossipMenuAddItem(0, "TalkingHead", 1, 1)
-        p:GossipSendMenu(100, unit)
-        SendTalkingHead(p, text, unitName, creator)
+        SendTalkingHead(members[i], text, unitName, creator)
     end
 end
 

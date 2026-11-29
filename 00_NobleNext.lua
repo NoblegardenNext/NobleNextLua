@@ -28,10 +28,6 @@ if not AIO.IsMainState() then
     return
 end
 
-if GetStateMapId() ~= -1 then
-    return
-end
-
 local NobleNext = require("NobleNext")
 
 local MODULES = {
@@ -52,6 +48,7 @@ local MODULES = {
     "GM.CustomNPC.NNCustomNpcClient",
     "Modules.Housing.NNHousingInit",
     "Modules.AutoMount.NNAutoMountInit",
+    "Modules.AurasEmotes.NNAuraEmoteInit",
 }
 
 _G.NN_BOOTSTRAP_ACTIVE = true

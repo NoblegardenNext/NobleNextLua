@@ -30,6 +30,7 @@ local NPC_SEL_5   = 1001174
 
 local HANDLER_NAME = "ArmyHandlers"
 local MAX_SELECTION = 50
+local MAX_COMMAND_DISTANCE = 250
 
 -- ---------------------------------------------------------------------------
 -- Data
@@ -49,6 +50,11 @@ local function SafeGetCreature(info, map)
     local creatureGUID = GetUnitGUID(info.guid, info.entry, map:GetId())
     if not creatureGUID then return nil end
     return map:GetWorldObject(creatureGUID)
+end
+
+-- AIO payloads are untrusted: reject NaN and ±infinity before any math.
+local function IsFiniteNumber(value)
+    return type(value) == "number" and value == value and math.abs(value) ~= math.huge
 end
 
 local function GetPlayerSelectionTable(player)
@@ -151,6 +157,7 @@ local function OnSelectTargetSpell(player)
 end
 
 function ArmyHandlers.AddTargetToSelection(player)
+    if not player or not NobleNext.HasStaffPermission(player) then return end
     OnSelectTargetSpell(player)
 end
 
@@ -177,8 +184,23 @@ local function OnNPCCommandSpawn(event, creature, summoner)
 end
 
 function ArmyHandlers.CommandToNPC(player, npcList, cmdType, xPos, yPos, zPos)
+    if not player or not NobleNext.HasStaffPermission(player) then return end
+    if not IsFiniteNumber(xPos) or not IsFiniteNumber(yPos) or not IsFiniteNumber(zPos) then
+        player:SendBroadcastMessage(NobleNext.Color("error", "[Army]|r Некорректные координаты точки назначения."))
+        return
+    end
+
+    local px, py, pz = player:GetLocation()
+    if not (px and py and pz) then return end
+    local distX, distY, distZ = xPos - px, yPos - py, zPos - pz
+    if math.sqrt(distX * distX + distY * distY + distZ * distZ) > MAX_COMMAND_DISTANCE then
+        player:SendBroadcastMessage(NobleNext.Color("error",
+            string.format("[Army]|r Точка назначения слишком далеко (макс. %d ярдов).", MAX_COMMAND_DISTANCE)))
+        return
+    end
+
     local list = npcList
-    if not list or #list == 0 then
+    if type(list) ~= "table" or #list == 0 then
         list = BuildNpcList(player)
     end
     if #list == 0 then return end
@@ -254,11 +276,13 @@ end
 -- Emote
 -- ---------------------------------------------------------------------------
 function ArmyHandlers.SetEmoteToNPC(player, npcList, emoteID)
+    if not player or not NobleNext.HasStaffPermission(player) then return end
+
     local emote = tonumber(emoteID)
     if not emote or emote < 0 then return end
 
     local list = npcList
-    if not list or #list == 0 then
+    if type(list) ~= "table" or #list == 0 then
         list = BuildNpcList(player)
     end
     if #list == 0 then return end
@@ -279,8 +303,10 @@ end
 -- Delete / Despawn
 -- ---------------------------------------------------------------------------
 function ArmyHandlers.DeleteAllNpcInGroup(player, npcList)
+    if not player or not NobleNext.HasStaffPermission(player) then return end
+
     local list = npcList
-    if not list or #list == 0 then
+    if type(list) ~= "table" or #list == 0 then
         list = BuildNpcList(player)
     end
 
@@ -309,6 +335,9 @@ end
 -- Spell handlers
 -- ---------------------------------------------------------------------------
 local function OnSpellCast(event, player, spell, skipCheck)
+    -- Pets/summons can be owned by regular players; army spells are staff-only.
+    if not player or not NobleNext.HasStaffPermission(player) then return end
+
     local entry = spell:GetEntry()
 
     if entry == SPELL_UNSELECT then
@@ -328,6 +357,16 @@ end
 -- Register
 -- ---------------------------------------------------------------------------
 RegisterPlayerEvent(NobleNext.Events.PLAYER_SPELL_CAST, OnSpellCast)
+
+-- The selection cache is keyed by player GUID low; drop it before the slot can
+-- be reused by another player on this world server.
+local function OnPlayerLogout(event, player)
+    if player then
+        SelectedNPCs[player:GetGUIDLow()] = nil
+    end
+end
+
+RegisterPlayerEvent(NobleNext.Events.PLAYER_LOGOUT, OnPlayerLogout)
 
 local function SafeRegisterCreatureEvent(entry, eventId, handler)
     local ok, err = pcall(RegisterCreatureEvent, entry, eventId, handler)

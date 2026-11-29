@@ -52,9 +52,21 @@ local function ValidateStep(step)
     return n
 end
 
+--- `%.9g` keeps precision but writes tiny values (`< 1e-4`) as `1e-07`.
+--- Native `.gobject` arguments must stay in plain decimal notation, so those
+--- are re-formatted with `%.6f`; 1e-6 units/radians is far below the precision
+--- the world stores, and larger values keep their full `%.9g` precision.
+local function FormatNumber(value)
+    local text = string.format("%.9g", value)
+    if text:find("[eE]") then
+        text = string.format("%.6f", value)
+    end
+    return text
+end
+
 local function Transform(player, verb, go, x, y, z)
-    player:RunCommand(string.format("gobject %s %s %.9g %.9g %.9g", verb,
-        tostring(go:GetDBTableGUIDLow()), x, y, z))
+    player:RunCommand(string.format("gobject %s %s %s %s %s", verb,
+        tostring(go:GetDBTableGUIDLow()), FormatNumber(x), FormatNumber(y), FormatNumber(z)))
 end
 
 -- Player-relative unit vectors (TC: forward = cos(o), sin(o)).

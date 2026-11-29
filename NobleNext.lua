@@ -68,7 +68,8 @@ function NobleNext.IsMainState()
 end
 
 function NobleNext.IsMapState()
-    return GetStateMapId() > 0
+    -- Карта 0 (Восточные Королевства) — валидная карта; только -1 означает world state.
+    return GetStateMapId() >= 0
 end
 
 -- ---------------------------------------------------------------------------
@@ -110,7 +111,7 @@ end
 -- ---------------------------------------------------------------------------
 function NobleNext.GetTargetCreature(player)
     if not player then return nil end
-    local selection = player:GetSelectedUnit()
+    local selection = player:GetSelection()
     if not selection then return nil end
     return selection:ToCreature()
 end
@@ -264,7 +265,7 @@ end
 -- ---------------------------------------------------------------------------
 function NobleNext.RegisterWorldEvent(eventId, handler)
     if NobleNext.IsMainState() then
-        RegisterPlayerEvent(eventId, handler)
+        RegisterServerEvent(eventId, handler)
         return true
     end
     return false

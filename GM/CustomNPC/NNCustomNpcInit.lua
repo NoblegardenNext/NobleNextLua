@@ -174,22 +174,6 @@ function Handlers.SetAppearance(player, key, variation, requestId, operation, va
     FinishEditorCommand(player, key, variation, command, reply, "Параметры NPC обновлены на сервере.")
 end
 
-function Handlers.WorldAction(player, key, variation, requestId, action)
-    local detail, reply
-    key, variation, detail, reply = EditorRequest(player, key, variation, requestId, action)
-    if not key then return end
-    local commands = {refresh = "cnpc refresh " .. key .. " " .. variation,
-        refresh_all = "cnpc refresh " .. key, reload = "cnpc reload " .. key,
-        spawn = "rps persist cnpc-spawn " .. key, temp = "cnpc spawn temp " .. key, delete = "cnpc delete " .. key,
-        apply = "cnpc apply " .. variation .. " " .. key}
-    local messages = {refresh = "Образ обновлён у использующих его NPC в мире.",
-        refresh_all = "Все образы этого NPC обновлены в мире.", reload = "NPC перечитан из базы и обновлён в мире.",
-        spawn = "Постоянный NPC создан.", temp = "Временный NPC создан.", delete = "NPC удалён из памяти сервера.",
-        apply = "Образ применён к выделенному в мире NPC."}
-    if not commands[action] then reply(false, "Выберите действие в мире.");return end
-    FinishEditorCommand(player, key, variation, commands[action], reply, messages[action])
-end
-
 local function QuoteDisplayName(name)
     -- ChatCommand Tail accepts the rest of the line; keep as single trailing arg.
     return Trim(name)

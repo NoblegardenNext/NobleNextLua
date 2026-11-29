@@ -15,7 +15,7 @@ _G.__NN_GOBMOVER_AIO_CLIENT = true
 
 local GobMoverHandlers = AIO.AddHandlers("NN_GobMover", {})
 
-_G.NobleNextGobMover = _G.NobleNextGobMover or _G.NobleNextGoMover or {}
+_G.NobleNextGobMover = _G.NobleNextGobMover or {}
 
 function GobMoverHandlers.SetTarget(player, guid, name, serverPhaseId, entry, requestId)
     if _G.NobleNextGobMover.SetTarget then
@@ -29,6 +29,3 @@ function GobMoverHandlers.MineList(player, rows)
         _G.NobleNextGobMover.OnMineList(rows or {})
     end
 end
-
--- Совместимость со старым именем глобала
-_G.NobleNextGoMover = _G.NobleNextGobMover

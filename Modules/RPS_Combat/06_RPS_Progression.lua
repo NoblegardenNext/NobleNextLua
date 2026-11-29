@@ -178,8 +178,18 @@ function P.InstallWorld(R, H)
     local Escape = require("Core.DB").EscapeSqlString
     local W = {Grants = {}, RetryAt = {}, PendingTargets = {}, Checked = {}}
     P.world = W
-    local readTicks = {}
+    local readTicks, grantTicks = {}, {}
     local function Id(player) return C.IdString(player:GetGUIDLow()) end
+    -- Bounds repeated XP commits from a stuck/spamming client: at most one new grant per
+    -- issuer every 400 ms. Duplicate and receipt-replay paths answer before this check,
+    -- so idempotency and crash recovery are never rate limited.
+    local function GrantRate(issuer)
+        local now = GetCurrTime()
+        local last = grantTicks[issuer]
+        if last and now >= last and now - last < 400 then return false end
+        grantTicks[issuer] = now
+        return true
+    end
     local function Q(value) return "'" .. Escape(value or "") .. "'" end
     local function Creation(guid)
         local rec = S.Creation and S.Creation[guid]
@@ -351,7 +361,15 @@ function P.InstallWorld(R, H)
         if target:GetLevel() ~= plan.result.newLevel or target:GetXP() ~= plan.result.newXp then
             return Pending("native_state_conflict")
         end
-        local payload = assert(S.EncodeReceipt(plan))
+        local payload, encodeError = S.EncodeReceipt(plan)
+        if not payload then
+            -- The native XP is already applied and the intent row stays pending, but a serialization
+            -- failure must never throw: release the actor lock so the target is not frozen forever.
+            N.Log("RPS_Progression", "receipt_encode_failed request=" .. tostring(requestId))
+            Release(record)
+            W.Checked[plan.targetLow] = nil
+            return Reply(issuer, requestId, {ok = false, code = encodeError or "invalid_receipt"})
+        end
         local sql = "UPDATE rps_action_receipts SET state='done',result_payload=" .. Q(payload)
             .. Where(record.issuerLow, requestId) .. " AND state='pending'"
         record.busy = true
@@ -464,6 +482,7 @@ function P.InstallWorld(R, H)
             Remember(seen, requestId, record)
             return Resume(record)
         end
+        if not GrantRate(issuer) then return Fail("rate_limited") end
         local target = FindPlayer(wanted)
         if not target then return Fail("target_unavailable") end
         if P.RpLevel(target:GetLevel()) >= P.MAX_RP_LEVEL then
@@ -474,7 +493,8 @@ function P.InstallWorld(R, H)
         if not W.Checked[Id(target)] or W.PendingTargets[Id(target)] then return Fail("pending_recovery") end
         local plan, why = Plan(target, amount, reason, wanted)
         if not plan then return Fail(why) end
-        local payload = assert(S.EncodeReceipt(plan))
+        local payload, encodeError = S.EncodeReceipt(plan)
+        if not payload then return Fail(encodeError or "invalid_receipt") end
         local record
         record, why = Restore(issuer, issuerWire, requestId, signature, payload)
         if not record then return Fail(why) end

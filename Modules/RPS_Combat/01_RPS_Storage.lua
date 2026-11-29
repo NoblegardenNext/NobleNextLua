@@ -3,20 +3,27 @@ local C = require("Modules.RPS_Combat.00_RPS_Config")
 local DB = require("Core.DB")
 local S = {PlayerProfiles = {}, NpcTemplateCache = {}, NpcSpawnCache = {}, RuntimeNpcs = {}}
 local MAX_JSON_BYTES, MAX_RUNTIME_NPCS = 16384, 4096
+local RUNTIME_NPC_TTL = 1800
 
 -- AIO already uses this non-executable codec. Retain the complete result, including
 -- nested reaction outcomes, instead of reconstructing a lossy subset after reload.
+-- The codec lookup is inside pcall as well: a missing/broken codec must be a normal
+-- failure, never an exception that leaves actor locks behind.
 function S.EncodeReceipt(result)
-    local codec = Smallfolk or require("smallfolk")
-    local ok, payload = pcall(codec.dumps, result)
+    local ok, payload = pcall(function()
+        local codec = Smallfolk or require("smallfolk")
+        return codec.dumps(result)
+    end)
     if not ok or type(payload) ~= "string" or #payload > MAX_JSON_BYTES then return nil, "invalid_receipt" end
     return payload
 end
 
 function S.DecodeReceipt(payload)
     if type(payload) ~= "string" or #payload > MAX_JSON_BYTES then return nil, "receipt_incomplete" end
-    local codec = Smallfolk or require("smallfolk")
-    local ok, result = pcall(codec.loads, payload, #payload)
+    local ok, result = pcall(function()
+        local codec = Smallfolk or require("smallfolk")
+        return codec.loads(payload, #payload)
+    end)
     if not ok or type(result) ~= "table" then return nil, "invalid_receipt" end
     return result
 end
@@ -191,6 +198,28 @@ function S.LoadNpcCaches(query)
     return true
 end
 
+-- A runtime instance may live for hours, so a full cache must recycle entries instead of
+-- permanently refusing new NPCs: expired entries first, then the least recently used one.
+local function TrimRuntimeNpcs(now)
+    local expired = {}
+    for key, profile in pairs(S.RuntimeNpcs) do
+        if now - (profile.touchedAt or 0) > RUNTIME_NPC_TTL then expired[#expired + 1] = key end
+    end
+    for _, key in ipairs(expired) do S.RuntimeNpcs[key] = nil end
+    local count = 0
+    for _ in pairs(S.RuntimeNpcs) do count = count + 1 end
+    while count >= MAX_RUNTIME_NPCS do
+        local oldestKey, oldestAt
+        for key, profile in pairs(S.RuntimeNpcs) do
+            local at = profile.touchedAt or 0
+            if not oldestAt or at < oldestAt then oldestKey, oldestAt = key, at end
+        end
+        if not oldestKey then break end
+        S.RuntimeNpcs[oldestKey] = nil
+        count = count - 1
+    end
+end
+
 function S.GetCreatureStats(creature)
     if not creature then return nil, "invalid_creature" end
     local spawnId = C.IdString(creature:GetDBTableGUIDLow())
@@ -199,13 +228,21 @@ function S.GetCreatureStats(creature)
     if runtimeGuid == "" or #runtimeGuid > 128 then return nil, "invalid_runtime_guid" end
     local runtimeKey = tostring(creature:GetMapId()) .. ":" .. tostring(creature:GetInstanceId()) .. ":" .. runtimeGuid
     local existing = S.RuntimeNpcs[runtimeKey]
-    if existing then return existing end
+    if existing then
+        existing.touchedAt = os.time()
+        return existing
+    end
     local baseline = (spawnId ~= "0" and S.NpcSpawnCache[spawnId]) or S.NpcTemplateCache[creature:GetEntry()]
     if not baseline and not S.RuntimePersistence then return nil end
     if baseline and baseline.entry ~= creature:GetEntry() then return nil, "spawn_template_changed" end
     local count = 0
     for _ in pairs(S.RuntimeNpcs) do count = count + 1 end
-    if count >= MAX_RUNTIME_NPCS then return nil, "runtime_cache_full" end
+    if count >= MAX_RUNTIME_NPCS then
+        TrimRuntimeNpcs(os.time())
+        count = 0
+        for _ in pairs(S.RuntimeNpcs) do count = count + 1 end
+        if count >= MAX_RUNTIME_NPCS then return nil, "runtime_cache_full" end
+    end
     local p = baseline and Copy(baseline) or S.BuildCreatureProfile(creature)
     p.spawnGuid, p.runtimeKey, p.runtimeGuid = spawnId, runtimeKey, runtimeGuid
     p.entry = creature:GetEntry()
@@ -228,6 +265,7 @@ function S.GetCreatureStats(creature)
             p = restored
         elseif not baseline then return nil end
     end
+    p.touchedAt = os.time()
     S.RuntimeNpcs[runtimeKey] = p
     return p
 end
@@ -440,7 +478,7 @@ function S.BuildSave(profile)
         pool, tableName = "world", "rps_creature_runtime_stats"
     end
     -- Explicit counts keep a nil encoded field from truncating ipairs silently.
-    for i = 1, #cols do columns[#columns+1] = cols[i]; values[#columns] = resources[i] end
+    for i = 1, #cols do columns[#columns+1] = cols[i]; values[#values+1] = resources[i] end
     local sql, err = Upsert(tableName, columns, values)
     return sql, sql and pool or err
 end
@@ -503,7 +541,7 @@ function S.SaveProfiles(profiles, callback, commit, extras)
             if not ok then callback(false,#committed>0 and "partial_commit" or "save_failed",committed); return end
             for _, p in ipairs(drafts[pool]) do
                 p.revision = (p.revision or 0)+1
-                if p.isPlayer then S.PlayerProfiles[p.guid] = p else S.RuntimeNpcs[p.runtimeKey] = p end
+                if p.isPlayer then S.PlayerProfiles[p.guid] = p else p.touchedAt = os.time(); S.RuntimeNpcs[p.runtimeKey] = p end
                 if p.persistOverride and p.spawnGuid~="0" then
                     p.persistOverride=nil
                     local baseline=Copy(p)
