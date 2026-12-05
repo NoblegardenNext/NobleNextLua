@@ -49,6 +49,11 @@ local MODULES = {
     "Modules.Housing.NNHousingInit",
     "Modules.AutoMount.NNAutoMountInit",
     "Modules.AurasEmotes.NNAuraEmoteInit",
+    "Modules.Camera.NNActionCamClient",
+    "Modules.Camera.NNActionCamInit",
+    "Modules.Camera.NNCameraInit",
+    "Modules.Countdown.NNCountdownClient",
+    "Modules.Countdown.NNCountdownInit",
 }
 
 _G.NN_BOOTSTRAP_ACTIVE = true
