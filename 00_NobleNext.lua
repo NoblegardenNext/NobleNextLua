@@ -49,6 +49,8 @@ local MODULES = {
     "Modules.Housing.NNHousingInit",
     "Modules.AutoMount.NNAutoMountInit",
     "Modules.AurasEmotes.NNAuraEmoteInit",
+    "Modules.WorldSettings.NNWorldSettingsInit",
+    "Modules.WorldSettings.NNWorldSettingsClient",
 }
 
 _G.NN_BOOTSTRAP_ACTIVE = true
