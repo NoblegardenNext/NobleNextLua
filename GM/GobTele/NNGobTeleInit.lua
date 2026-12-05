@@ -1,4 +1,4 @@
---[[ GM/GobTele/NNGobTeleInit.lua — bootstrap (C++: .gob tele / .gobject teleport + gossip) ]]
+--[[ GM/GobTele/NNGobTeleInit.lua — bootstrap (C++: .gob tele / .gobject teleport) ]]
 if not _G.NN_BOOTSTRAP_ACTIVE then return end
 
 local NobleNext = require("NobleNext")
