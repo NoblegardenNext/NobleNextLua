@@ -78,6 +78,50 @@
 --   .rps camera off|stop|reset|leave — вернуть камеру на персонажа
 --   .rps camera status          — за кем сейчас следит камера
 --   .rps camera help            — краткая справка
+--
+-- ГРУППОВАЯ КАМЕРА — .rps group targetcam | selfcam | streamcam | stopcam
+-- ---------------------------------------------------------------------------------
+-- Вся группа смотрит глазами одной цели (targetcam) или из точки, где стоял
+-- вызывающий (selfcam), либо группе транслируется камера вызывающего
+-- (streamcam). Механика та же: на цель вешается аура BIND_SIGHT
+-- кастером-участником. Особенности:
+--   * ActionCam-фильтр (isActionCamEnabled): групповые команды трогают камеру
+--     ТОЛЬКО у участников с включённым ActionCam (NobleNext.ActionCam.IsEnabled
+--     / _G.NN_ACTIONCAM_API). Участники без ActionCam пропускаются и считаются
+--     в skippedNoActionCam; их камера не изменяется. Если API ActionCam вообще
+--     не загружен, isActionCamEnabled возвращает false (строго только с
+--     включённым ActionCam), а личные `.rps camera` команды работают всегда.
+--   * Несколько игроков могут держать ауру одного и того же spellId на ОДНОЙ
+--     цели — это РАЗНЫЕ Aura (Unit::_TryStackingOrRefreshingExistingAura,
+--     Unit.cpp:3504 — GetOwnedAura ищет по casterGUID). Поэтому снимать камеру
+--     нужно точечно: aura:Remove() (AuraMethods.h:165) снимает только ауру
+--     своего кастера, а Unit:RemoveAura(spellId) — сразу ВСЕ ауры этого id на
+--     цели (Unit::RemoveAurasDueToSpell, Unit.cpp). Именно поэтому detachCamera
+--     сначала пытается GetAura(spellId, player) -> aura:Remove().
+--   * selfcam спавнит невидимый якорь: WorldObject:SpawnCreature(WORLD_TRIGGER_
+--     ENTRY, x, y, z, o, TEMPSUMMON_MANUAL_DESPAWN, 0) (WorldObjectMethods.h:685)
+--     и вешает ауры уже на него. Якорь хранится в groupAnchors[guid группы] и
+--     деспавнится при off/переключении/когда наблюдателей не осталось.
+--   * Права: лидер группы, помощник (рейд) или ГМ (Player:GetGMRank() > 0);
+--     обязательное условие — игрок вообще в группе (Player:GetGroup()).
+--   * streamcam транслирует группе ту цель, которую вызывающий уже
+--     смотрит через `.rps camera` (activeCameras[playerKey(player)]), ничего не
+--     выбирая заново. stopcam (как и targetcam|selfcam|streamcam off) снимает
+--     показ, деспавнит якорь и возвращает камеру участникам.
+--   * КРИТИЧНО (Eluna 12.1.5): Unit:GetGUIDLow() возвращает uint64 userdata
+--     и НОВЫЙ объект на каждый вызов, поэтому ключи activeCameras/
+--     lastCommandAt — только строки tostring(low) (см. guidLow/playerKey).
+--   * Плавный переход клиента: при подключении участника шлётся
+--     NobleNext.AIO.Handle(member, "NNActionCam", "SmoothFocus", true), при
+--     остановке/личном off — SmoothFocus(false). Все вызовы под pcall, без AIO
+--     просто пропускаются.
+--   * `.rps group <любое другое>` модуль НЕ перехватывает (HandleCommand -> true).
+--
+-- Подкоманды группы:
+--   .rps group targetcam [<Имя>|off|status|help]
+--   .rps group selfcam [here|on|off|status|help]
+--   .rps group streamcam [on|start|off|status|help]
+--   .rps group stopcam
 -----------------------------------------------------------------------------------
 
 if not _G.NN_BOOTSTRAP_ACTIVE then return end
@@ -102,6 +146,16 @@ local SPELL_AURA_BIND_SIGHT = 1
 -- -1 = бессрочная аура (Aura::IsPermanent / Aura::Update не тикает).
 local PERMANENT_DURATION = -1
 
+-- Невидимый якорь групповой камеры: WORLD_TRIGGER (creature entry 12999) —
+-- триггер без модели, поэтому группа «смотрит» из его точки, не видя НИПа.
+local WORLD_TRIGGER_ENTRY = 12999
+
+-- TempSummonType: TEMPSUMMON_MANUAL_DESPAWN = 8
+-- (WorldObjectMethods.h:672, case 8 -> TEMPSUMMON_MANUAL_DESPAWN на строке 719).
+-- Якорь живёт, пока его не деспавнят вручную через
+-- Creature:DespawnOrUnsummon() (CreatureMethods.h:1134).
+local TEMPSUMMON_MANUAL_DESPAWN = 8
+
 -- Проверенные спеллы DB2 12.1.5 с EffectAura = 1 (BIND_SIGHT).
 -- Первым идёт самый чистый; при `AddAura == nil` пробуем следующий по списку.
 -- 6277 (старый `.bindsight`) сюда НЕ входит: в 12.1.5 такого спелла нет.
@@ -118,15 +172,31 @@ local SPELL_BIND_SIGHT = BIND_SIGHT_SPELLS[1]
 local THROTTLE_MS = 300
 
 local COLOR_PREFIX = "|cff629404[Камера]|r "
+local GROUP_PREFIX = "|cff629404[Камера группы]|r "
+local GROUP_ERROR_PREFIX = "|cffff4444[Камера группы]|r "
 
--- [playerGuidLow] = {
+-- Проверка прав для `.rps group targetcam|selfcam|streamcam|stopcam`:
+-- сначала «в группе ли вообще», только потом лидер/помощник/ГМ.
+local GROUP_NOT_IN_GROUP = "|cffff4444[Камера]|r Вы не находитесь в группе или рейде."
+local GROUP_NO_PERMISSION =
+    "|cffff4444[Камера]|r Команда доступна лидеру группы, помощнику рейда или ГМ."
+
+-- [tostring(player:GetGUIDLow())] = {
 --     targetGuid = ObjectGuid,
 --     targetName = string,
 --     mapId      = number,
 --     spellId    = number,   -- какой именно id из BIND_SIGHT_SPELLS сработал
 -- }
 local activeCameras = {}
--- [playerGuidLow] = GetCurrTime() ms последней обработанной команды
+-- [tostring(Group:GetGUID())] = {
+--     guid   = ObjectGuid,  -- GUID невидимого якоря (WORLD_TRIGGER_ENTRY)
+--     mapId  = number,
+--     unit   = Creature,    -- сам якорь (пока жив)
+-- }
+-- Якорь selfcam: к нему подключена вся группа; живёт до off/переключения/пока
+-- есть наблюдатели.
+local groupAnchors = {}
+-- [tostring(player:GetGUIDLow())] = GetCurrTime() ms последней обработанной команды
 local lastCommandAt = {}
 
 local M = {
@@ -135,9 +205,12 @@ local M = {
     SPELL_AURA_BIND_SIGHT = SPELL_AURA_BIND_SIGHT,
     PERMANENT_DURATION    = PERMANENT_DURATION,
     THROTTLE_MS           = THROTTLE_MS,
+    WORLD_TRIGGER_ENTRY       = WORLD_TRIGGER_ENTRY,
+    TEMPSUMMON_MANUAL_DESPAWN = TEMPSUMMON_MANUAL_DESPAWN,
     PLAYER_EVENT_ON_COMMAND = PLAYER_EVENT_ON_COMMAND,
     PLAYER_EVENT_ON_LOGOUT  = PLAYER_EVENT_ON_LOGOUT,
     activeCameras         = activeCameras,
+    groupAnchors          = groupAnchors,
 }
 
 -- ---------------------------------------------------------------------------
@@ -202,13 +275,25 @@ local function guidString(unit)
     return tostring(guid)
 end
 
+-- ВАЖНО (Eluna 12.1.5): Unit:GetGUIDLow() возвращает uint64 userdata, причём
+-- НОВЫЙ объект-обёртку на каждый вызов. Такую обёртку нельзя ни сравнить как
+-- число, ни положить ключом таблицы: у каждого вызова свой userdata-ключ,
+-- поэтому activeCameras[low] и lastCommandAt[low] переставали бы находить
+-- запись (а playerMode в NNActionCamInit — помнить режим). Стабильное
+-- представление только одно — tostring(low): у uint64 есть __tostring, и для
+-- одного и того же GUID строка всегда одна и та же. Поэтому guidLow() ВСЕГДА
+-- возвращает строку (и числа из старых сборок/моков тоже приводятся к строке).
 local function guidLow(unit)
     if unit == nil then return nil end
     local low = callMethod(unit, "GetGUIDLow")
-    if type(low) == "number" then return low end
-    return nil
+    if low == nil then return nil end
+    local text = tostring(low)
+    if text == nil or text == "" then return nil end
+    return text
 end
 
+-- Ключ игрока в activeCameras/lastCommandAt — ВСЕГДА строка tostring(low)
+-- (никогда не userdata/число: см. guidLow выше).
 local function playerKey(player)
     local low = guidLow(player)
     if low ~= nil then return low end
@@ -240,6 +325,78 @@ local function sameMap(player, target)
         return false
     end
     return playerMap == targetMap
+end
+
+-- ---------------------------------------------------------------------------
+-- ActionCam-фильтр групповых команд
+-- ---------------------------------------------------------------------------
+-- Групповые camera-команды трогают камеру ТОЛЬКО у участников с включённым
+-- ActionCam (клиентский режим из NNActionCamInit). API ищется при каждом
+-- вызове (модуль ActionCam может загрузиться позже/перезагрузиться):
+--   1) NobleNext.ActionCam (основной канал, его публикует NNActionCamInit);
+--   2) _G.NN_ACTIONCAM_API (fallback для сборок без NobleNext.ActionCam);
+--   3) уже загруженный Modules.Camera.NNActionCamInit (совместимость).
+-- Если ни одного источника нет — считаем ActionCam выключенным (строго false!).
+local function actionCamApiSource(source)
+    if source == nil then return nil end
+    local ok, method = pcall(function() return source.IsEnabled end)
+    if ok and type(method) == "function" then
+        return source
+    end
+    return nil
+end
+
+local function resolveActionCamApi()
+    local api = actionCamApiSource(NobleNext.ActionCam)
+    if api ~= nil then return api end
+
+    local fallback = rawget(_G, "NN_ACTIONCAM_API")
+    if type(fallback) == "function" then
+        -- Допускаем и прямой вид: _G.NN_ACTIONCAM_API(member) -> boolean.
+        return { IsEnabled = fallback }
+    end
+    api = actionCamApiSource(fallback)
+    if api ~= nil then return api end
+
+    return actionCamApiSource(package.loaded["Modules.Camera.NNActionCamInit"])
+end
+
+local function isActionCamEnabled(member)
+    if member == nil then return false end
+    local api = resolveActionCamApi()
+    if api == nil then
+        return false
+    end
+    local ok, enabled = pcall(api.IsEnabled, member)
+    if not ok then
+        logWarn("NNActionCam.IsEnabled failed for player="
+            .. tostring(guidLow(member)) .. ": " .. tostring(enabled))
+        return false
+    end
+    return enabled == true
+end
+
+-- ---------------------------------------------------------------------------
+-- Плавный переход клиентской камеры (AIO "NNActionCam" / "SmoothFocus")
+-- ---------------------------------------------------------------------------
+-- Клиент (NNActionCamClient.lua) плавно доводит ActionCam до нужного ракурса;
+-- true — при подключении к камере, false — при остановке/возврате камеры.
+-- AIO нет / Handle упал — тихо пропускаем: серверная камера от этого не
+-- зависит, падать из-за клиентского транспорта нельзя.
+local function sendSmoothFocus(player, enabled)
+    if player == nil then return false end
+    local AIO = NobleNext.AIO
+    if AIO == nil or type(AIO.Handle) ~= "function" then
+        return false
+    end
+    local flag = enabled == true
+    local ok = pcall(AIO.Handle, player, "NNActionCam", "SmoothFocus", flag)
+    if not ok then
+        logWarn("AIO.Handle NNActionCam/SmoothFocus failed for player="
+            .. tostring(guidLow(player)))
+        return false
+    end
+    return true
 end
 
 -- ---------------------------------------------------------------------------
@@ -312,6 +469,40 @@ end
 -- цели вызывает HandleBindSight(apply = false) -> Player::SetViewpoint(target,
 -- false) и очищает FarsightObject у игрока. Без этого следующее подключение
 -- получит FATAL, и камера останется на прежней цели.
+--
+-- НЕСКОЛЬКО наблюдателей на одной цели: у каждого своя Aura того же spellId
+-- (разные casterGUID), поэтому Unit:RemoveAura(spellId) снял бы камеру ВСЕМ.
+-- Снимаем точечно: GetAura(spellId, player) -> aura:Remove()
+-- (Aura:Remove -> Aura::Remove, AuraMethods.h:165) — только аура этого кастера.
+local function removeExactAura(previous, player, spellId)
+    if not hasMethod(previous, "GetAura") then return false end
+
+    -- В Eluna-биндинге Unit:GetAura (UnitMethods.h:1071) объявлен только
+    -- spellID, кастер не передаётся. Второй аргумент передаём намеренно: если
+    -- биндинг/форк его поддержит — получим именно свою ауру, а если нет, то
+    -- ниже проверим кастера у возвращённой ауры и в случае чужой не тронем её.
+    local aura = callMethod(previous, "GetAura", spellId, player)
+    if aura == nil then return false end
+    if not hasMethod(aura, "Remove") then return false end
+
+    -- Aura:GetCaster (AuraMethods.h:29) / Aura:GetCasterGUID (:40) — страховка
+    -- от снятия чужой камеры на общей цели.
+    local casterUnit = callMethod(aura, "GetCaster")
+    if casterUnit ~= nil and not sameUnit(casterUnit, player) then
+        return false
+    end
+    local casterGuid = callMethod(aura, "GetCasterGUID")
+    if casterGuid ~= nil then
+        local playerGuid = callMethod(player, "GetGUID")
+        if playerGuid ~= nil and tostring(casterGuid) ~= tostring(playerGuid) then
+            return false
+        end
+    end
+
+    local ok = pcall(aura.Remove, aura)
+    return ok and true or false
+end
+
 local function detachCamera(player)
     if not player then return false end
 
@@ -325,21 +516,27 @@ local function detachCamera(player)
         -- записей без spellId — первый id списка).
         local spellId = entry.spellId or SPELL_BIND_SIGHT
 
-        local removed = false
-        if hasMethod(previous, "RemoveAura") then
-            local ok = pcall(previous.RemoveAura, previous, spellId)
-            removed = ok
-        end
+        -- 1) Точечно: только аура этого игрока — не сбиваем камеру другим
+        --    участникам группы, смотрящим на ту же цель.
+        local removedOwnAura = removeExactAura(previous, player, spellId)
 
-        -- Страховка: если аура почему-то осталась (или RemoveAura недоступна),
-        -- снимаем все bind-sight ауры с цели.
-        local stillBound = false
-        if hasMethod(previous, "HasAura") then
-            local ok, value = pcall(previous.HasAura, previous, spellId)
-            stillBound = ok and value and true or false
-        end
-        if (not removed or stillBound) and hasMethod(previous, "RemoveBindSightAuras") then
-            pcall(previous.RemoveBindSightAuras, previous)
+        if not removedOwnAura then
+            -- 2) Fallback (как раньше), если GetAura недоступна/не нашла ауру по
+            --    кастеру: снимаем ауры этого спелла, затем все bind-sight ауры.
+            local removed = false
+            if hasMethod(previous, "RemoveAura") then
+                local ok = pcall(previous.RemoveAura, previous, spellId)
+                removed = ok
+            end
+
+            local stillBound = false
+            if hasMethod(previous, "HasAura") then
+                local ok, value = pcall(previous.HasAura, previous, spellId)
+                stillBound = ok and value and true or false
+            end
+            if (not removed or stillBound) and hasMethod(previous, "RemoveBindSightAuras") then
+                pcall(previous.RemoveBindSightAuras, previous)
+            end
         end
     else
         logWarn("detach: cached target is not resolvable (player="
@@ -440,6 +637,515 @@ local function attachCamera(player, target)
 end
 
 -- ---------------------------------------------------------------------------
+-- ГРУППОВАЯ КАМЕРА
+-- ---------------------------------------------------------------------------
+-- Подключение участника без личного сообщения (групповые команды сами уведомляют
+-- всех), но с обязательным detachCamera ПЕРЕД AddAura: Player::SetViewpoint
+-- делает TC_LOG_FATAL, если FarsightObject уже занят (см. шапку файла).
+local function attachMemberSilent(member, target)
+    if member == nil or target == nil then return false end
+    if sameUnit(member, target) then return false end
+
+    detachCamera(member)
+
+    local appliedSpellId = applyBindSight(member, target)
+    if not appliedSpellId then
+        return false
+    end
+
+    activeCameras[playerKey(member)] = {
+        targetGuid = callMethod(target, "GetGUID"),
+        targetName = callMethod(target, "GetName") or "?",
+        mapId      = callMethod(member, "GetMapId"),
+        spellId    = appliedSpellId,
+    }
+
+    -- Камера реально подключена — просим клиент плавно довести ActionCam
+    -- (AIO под pcall; без AIO/Handle просто ничего не отправляется).
+    sendSmoothFocus(member, true)
+    return true
+end
+
+local function groupOf(player)
+    if player == nil then return nil end
+    return callMethod(player, "GetGroup")
+end
+
+-- Ключ для groupAnchors — строка GUID группы (ObjectGuid сравнивать как ключ
+-- таблицы нельзя: разные userdata-обёртки одного GUID не равны как ключи).
+local function groupAnchorKey(group)
+    if group == nil then return nil end
+    local guid = callMethod(group, "GetGUID")
+    if guid ~= nil then return tostring(guid) end
+    return "group:unknown"
+end
+
+-- Доступ: ГМ (Player:GetGMRank > 0) ЛИБО лидер ЛИБО помощник рейда.
+-- Group:IsLeader/IsAssistant принимают ObjectGuid (GroupMethods.h:21,91).
+local function isGroupCommandAllowed(player, group)
+    local gmRank = callMethod(player, "GetGMRank")
+    if type(gmRank) == "number" and gmRank > 0 then
+        return true
+    end
+
+    local guid = callMethod(player, "GetGUID")
+    if guid == nil then return false end
+
+    local isLeader = callMethod(group, "IsLeader", guid)
+    if isLeader == true then return true end
+    local isAssistant = callMethod(group, "IsAssistant", guid)
+    if isAssistant == true then return true end
+
+    return false
+end
+
+-- Возвращает группу, если игрок в группе и имеет право на групповые команды;
+-- иначе уведомляет и возвращает nil.
+local function requireGroupPermission(player)
+    local group = groupOf(player)
+    if group == nil then
+        notify(player, GROUP_NOT_IN_GROUP)
+        return nil
+    end
+    if not isGroupCommandAllowed(player, group) then
+        notify(player, GROUP_NO_PERMISSION)
+        return nil
+    end
+    return group
+end
+
+-- ---------------------------------------------------------------------------
+-- Якорь selfcam (невидимый WORLD_TRIGGER)
+-- ---------------------------------------------------------------------------
+local function resolveAnchorUnit(anchorEntry)
+    if anchorEntry == nil then return nil end
+    if anchorEntry.unit ~= nil then return anchorEntry.unit end
+    if anchorEntry.guid == nil then return nil end
+
+    local map
+    if anchorEntry.mapId ~= nil and type(GetMapById) == "function" then
+        local ok, byId = pcall(GetMapById, anchorEntry.mapId)
+        if ok then map = byId end
+    end
+    if map then
+        local worldObject = callMethod(map, "GetWorldObject", anchorEntry.guid)
+        if worldObject ~= nil then return worldObject end
+    end
+    return nil
+end
+
+local function despawnGroupAnchor(anchorKey)
+    if anchorKey == nil then return false end
+    local anchorEntry = groupAnchors[anchorKey]
+    if anchorEntry == nil then return false end
+
+    -- Сначала убираем запись: повторный вызов не должен деспавнить дважды.
+    groupAnchors[anchorKey] = nil
+
+    local anchor = resolveAnchorUnit(anchorEntry)
+    if anchor == nil then return false end
+
+    if hasMethod(anchor, "DespawnOrUnsummon") then
+        pcall(anchor.DespawnOrUnsummon, anchor)
+        return true
+    end
+    return false
+end
+
+local function groupMembers(group)
+    local members = callMethod(group, "GetMembers")
+    if type(members) ~= "table" then return {} end
+    return members
+end
+
+-- Снять камеру у всех онлайн-участников группы; вернуть число снятых.
+local function groupDetachAll(group)
+    local detached = 0
+    local members = groupMembers(group)
+    for index = 1, #members do
+        if detachCamera(members[index]) then
+            detached = detached + 1
+        end
+    end
+    return detached
+end
+
+-- Все участники группы, у которых сейчас есть активная камера.
+local function groupWatchers(group)
+    local watchers = {}
+    local members = groupMembers(group)
+    for index = 1, #members do
+        local member = members[index]
+        if member ~= nil then
+            local entry = activeCameras[playerKey(member)]
+            if entry ~= nil then
+                watchers[#watchers + 1] = { member = member, entry = entry }
+            end
+        end
+    end
+    return watchers
+end
+
+-- ---------------------------------------------------------------------------
+-- Остановка группового показа (общая для stopcam и targetcam|selfcam|streamcam off)
+-- ---------------------------------------------------------------------------
+-- Снимает камеру у КАЖДОГО онлайн-участника группы с активной камерой,
+-- возвращает клиентам плавный переход (SmoothFocus(false)), деспавнит якорь
+-- selfcam. ActionCam здесь намеренно НЕ проверяется: камеру надо вернуть и тем,
+-- кто успел выключить ActionCam уже после подключения.
+local function stopGroupCamera(player, group)
+    local detached = 0
+    local members = groupMembers(group)
+    for index = 1, #members do
+        local member = members[index]
+        -- Отвязываем только тех, у кого действительно есть активная камера,
+        -- чтобы не спамить клиенту лишними SmoothFocus(false).
+        if member ~= nil and activeCameras[playerKey(member)] ~= nil then
+            if detachCamera(member) then
+                detached = detached + 1
+                sendSmoothFocus(member, false)
+            end
+        end
+    end
+
+    despawnGroupAnchor(groupAnchorKey(group))
+    notify(player, GROUP_PREFIX .. "Показ камеры остановлен. "
+        .. "Камера возвращена участникам группы (" .. tostring(detached) .. ").")
+    return false
+end
+
+-- ---------------------------------------------------------------------------
+-- Итоги группового подключения: вызывающему явно сообщаем оба числа —
+-- сколько участников подключено и сколько пропущено из-за выключенной ActionCam.
+-- ---------------------------------------------------------------------------
+local function notifyGroupAttachResult(player, attached, skippedNoActionCam, prefix, targetName)
+    if attached > 0 then
+        notify(player, GROUP_PREFIX .. prefix .. tostring(targetName)
+            .. " (подключено: " .. tostring(attached)
+            .. ", без ActionCam: " .. tostring(skippedNoActionCam) .. ").")
+        return
+    end
+    if skippedNoActionCam > 0 then
+        notify(player, GROUP_ERROR_PREFIX
+            .. "Нет участников с включённой ActionCam (пропущено: "
+            .. tostring(skippedNoActionCam)
+            .. "). Игрокам нужно включить .rps actioncam on.")
+        return
+    end
+    notify(player, GROUP_ERROR_PREFIX .. "Нет участников группы на карте цели.")
+end
+
+local function sendGroupHelp(player)
+    notify(player, GROUP_PREFIX .. "Команды групповой камеры:")
+    notify(player, "  .rps group targetcam — вся группа смотрит глазами выбранной цели")
+    notify(player, "  .rps group targetcam <Имя игрока> — подключить группу к игроку")
+    notify(player, "  .rps group targetcam off — вернуть камеру участникам группы")
+    notify(player, "  .rps group selfcam — камера группы из текущей точки (невидимый якорь)")
+    notify(player, "  .rps group selfcam off — вернуть камеру участникам группы")
+    notify(player, "  .rps group streamcam — показать группе камеру, которую вы видите через .rps camera")
+    notify(player, "  .rps group stopcam — остановить показ и вернуть камеру участникам")
+    notify(player, "  .rps group targetcam|selfcam|streamcam status — кто и за чем наблюдает")
+    notify(player, "  .rps camera off — личный выход из камеры")
+    notify(player, "  Участвуют только игроки с включённой ActionCam: .rps actioncam on")
+end
+
+local function sendGroupStatus(player, group)
+    local watchers = groupWatchers(group)
+    if #watchers == 0 then
+        notify(player, GROUP_PREFIX .. "Ни один участник группы не подключён к камере.")
+        return
+    end
+    local targetName = watchers[1].entry.targetName or "?"
+    notify(player, GROUP_PREFIX .. "Участников подключено: " .. tostring(#watchers)
+        .. ". Цель: " .. tostring(targetName) .. ".")
+end
+
+-- ---------------------------------------------------------------------------
+-- .rps group targetcam [<Имя>|off|status|help]
+-- ---------------------------------------------------------------------------
+local function handleGroupTargetCam(player, group, args)
+    local trimmed = trim(args)
+    local first = trimmed:match("^(%S*)") or ""
+    local lowered = first:lower()
+
+    if lowered == "help" then
+        sendGroupHelp(player)
+        return false
+    end
+    if lowered == "status" then
+        sendGroupStatus(player, group)
+        return false
+    end
+    if lowered == "off" or lowered == "stop" or lowered == "reset" or lowered == "leave" then
+        return stopGroupCamera(player, group)
+    end
+
+    local target
+    if trimmed == "" then
+        target = callMethod(player, "GetSelection")
+        if target == nil or sameUnit(target, player) then
+            notify(player, GROUP_ERROR_PREFIX
+                .. "Выберите цель (игрока или НИП) или укажите имя игрока.")
+            return false
+        end
+    else
+        -- Имя игрока: GetPlayerByName доступен только в WORLD state.
+        if type(GetPlayerByName) == "function" then
+            local ok, found = pcall(GetPlayerByName, first)
+            if ok then target = found end
+        end
+        if target == nil then
+            notify(player, GROUP_ERROR_PREFIX .. "Игрок не найден в сети: " .. first .. ".")
+            return false
+        end
+        if not sameMap(player, target) then
+            notify(player, GROUP_ERROR_PREFIX .. "Цель находится на другой карте.")
+            return false
+        end
+    end
+
+    -- Старый якорь selfcam больше не нужен.
+    despawnGroupAnchor(groupAnchorKey(group))
+
+    local targetName = callMethod(target, "GetName") or "?"
+    local attached = 0
+    local skippedNoActionCam = 0
+    local members = groupMembers(group)
+    for index = 1, #members do
+        local member = members[index]
+        -- target, если это игрок, не смотрит сам на себя; чужие карты — мимо.
+        if member ~= nil
+            and not sameUnit(member, target)
+            and sameMap(member, target) then
+            -- Камера участника без включённой ActionCam НЕ трогается.
+            if not isActionCamEnabled(member) then
+                skippedNoActionCam = skippedNoActionCam + 1
+            elseif attachMemberSilent(member, target) then
+                attached = attached + 1
+                if not sameUnit(member, player) then
+                    notify(member, GROUP_PREFIX .. "Камера подключена к: " .. tostring(targetName)
+                        .. ". Личный выход: .rps camera off")
+                end
+            end
+        end
+    end
+
+    notifyGroupAttachResult(player, attached, skippedNoActionCam, "Камера подключена к: ", targetName)
+    return false
+end
+
+-- ---------------------------------------------------------------------------
+-- .rps group selfcam [here|on|off|status|help]
+-- ---------------------------------------------------------------------------
+local function handleGroupSelfCam(player, group, args)
+    local trimmed = trim(args)
+    local first = trimmed:match("^(%S*)") or ""
+    local lowered = first:lower()
+
+    if lowered == "help" then
+        sendGroupHelp(player)
+        return false
+    end
+    if lowered == "status" then
+        sendGroupStatus(player, group)
+        return false
+    end
+    if lowered == "off" or lowered == "stop" or lowered == "reset" or lowered == "leave" then
+        return stopGroupCamera(player, group)
+    end
+    if trimmed ~= "" and lowered ~= "here" and lowered ~= "on" then
+        notify(player, GROUP_ERROR_PREFIX .. "Неизвестный параметр: " .. first
+            .. ". Справка: .rps group selfcam help")
+        return false
+    end
+
+    local anchorKey = groupAnchorKey(group)
+
+    -- 1) Снимаем участников со старого якоря/цели и деспавним старый якорь.
+    groupDetachAll(group)
+    despawnGroupAnchor(anchorKey)
+
+    -- 2) Спавним невидимый якорь WORLD_TRIGGER в точке вызывающего.
+    local x = callMethod(player, "GetX") or 0
+    local y = callMethod(player, "GetY") or 0
+    local z = callMethod(player, "GetZ") or 0
+    local o = callMethod(player, "GetO") or 0
+    local anchor = callMethod(player, "SpawnCreature", WORLD_TRIGGER_ENTRY,
+        x, y, z, o, TEMPSUMMON_MANUAL_DESPAWN, 0)
+
+    local playerMapId = mapIdOf(player)
+    local playerName = callMethod(player, "GetName") or "?"
+    local members = groupMembers(group)
+    local attached = 0
+    local skippedNoActionCam = 0
+
+    if anchor ~= nil then
+        -- 3a) Якорь создан: подключаем ВСЕХ онлайн-участников на этой карте с
+        -- включённой ActionCam, включая вызывающего (он может выйти лично:
+        -- .rps camera off).
+        groupAnchors[anchorKey] = {
+            guid  = callMethod(anchor, "GetGUID"),
+            mapId = playerMapId,
+            unit  = anchor,
+        }
+
+        for index = 1, #members do
+            local member = members[index]
+            if member ~= nil and mapIdOf(member) == playerMapId then
+                -- Камера участника без включённой ActionCam НЕ трогается.
+                if not isActionCamEnabled(member) then
+                    skippedNoActionCam = skippedNoActionCam + 1
+                elseif attachMemberSilent(member, anchor) then
+                    attached = attached + 1
+                    if not sameUnit(member, player) then
+                        notify(member, GROUP_PREFIX .. "Камера подключена к точке: "
+                            .. tostring(playerName) .. ". Личный выход: .rps camera off")
+                    end
+                end
+            end
+        end
+
+        notifyGroupAttachResult(player, attached, skippedNoActionCam,
+            "Камера подключена к точке: ", playerName)
+        return false
+    end
+
+    -- 3b) Якорь не создан (fallback): остальные участники смотрят глазами
+    -- вызывающего. Сам вызывающий к себе подключиться не может.
+    logWarn("group selfcam: SpawnCreature(" .. tostring(WORLD_TRIGGER_ENTRY)
+        .. ") returned nil; attaching members to the caller instead")
+
+    for index = 1, #members do
+        local member = members[index]
+        if member ~= nil
+            and not sameUnit(member, player)
+            and mapIdOf(member) == playerMapId then
+            if not isActionCamEnabled(member) then
+                skippedNoActionCam = skippedNoActionCam + 1
+            elseif attachMemberSilent(member, player) then
+                attached = attached + 1
+                notify(member, GROUP_PREFIX .. "Камера подключена к: " .. tostring(playerName)
+                    .. ". Личный выход: .rps camera off")
+            end
+        end
+    end
+
+    if attached > 0 then
+        notify(player, GROUP_ERROR_PREFIX
+            .. "Не удалось создать якорь камеры; участники подключены к вам (подключено: "
+            .. tostring(attached) .. ", без ActionCam: " .. tostring(skippedNoActionCam) .. ").")
+    elseif skippedNoActionCam > 0 then
+        notify(player, GROUP_ERROR_PREFIX
+            .. "Не удалось создать якорь камеры. Нет участников с включённой ActionCam (пропущено: "
+            .. tostring(skippedNoActionCam) .. "). Игрокам нужно включить .rps actioncam on.")
+    else
+        notify(player, GROUP_ERROR_PREFIX
+            .. "Не удалось создать якорь камеры; участников на карте нет.")
+    end
+    return false
+end
+
+-- ---------------------------------------------------------------------------
+-- .rps group streamcam | streamcam — показать группе СВОЮ текущую камеру
+-- ---------------------------------------------------------------------------
+-- Берём не selection, а уже активную personal-камеру вызывающего
+-- (activeCameras[playerKey(player)] — то, что он видит через `.rps camera`),
+-- резолвим цель её GUID/карту и вешаем такую же bind sight ауру всем
+-- онлайн-участникам группы на этой карте с включённой ActionCam. Сама цель и
+-- вызывающий повторную ауру не получают (вызывающий уже смотрит на неё, ему
+-- только шлётся SmoothFocus(true) для клиентского плавного перехода).
+local function handleGroupStreamCam(player, group, args)
+    local trimmed = trim(args)
+    local first = trimmed:match("^(%S*)") or ""
+    local lowered = first:lower()
+
+    if lowered == "help" then
+        sendGroupHelp(player)
+        return false
+    end
+    if lowered == "status" then
+        sendGroupStatus(player, group)
+        return false
+    end
+    if lowered == "off" or lowered == "stop" or lowered == "reset" or lowered == "leave" then
+        return stopGroupCamera(player, group)
+    end
+    if trimmed ~= "" and lowered ~= "on" and lowered ~= "start" then
+        notify(player, GROUP_ERROR_PREFIX .. "Неизвестный параметр: " .. first
+            .. ". Справка: .rps group streamcam help")
+        return false
+    end
+
+    -- 1) Камера вызывающего: без неё транслировать нечего.
+    local key = playerKey(player)
+    local entry = activeCameras[key]
+    if entry == nil then
+        notify(player, GROUP_ERROR_PREFIX
+            .. "Сначала подключитесь к цели через .rps camera.")
+        return false
+    end
+
+    -- 2) Цель могла умереть/уйти/уехать на другую карту — чистим запись.
+    local target = resolveCameraTarget(player, entry)
+    if target == nil then
+        activeCameras[key] = nil
+        notify(player, GROUP_ERROR_PREFIX .. "Цель вашей камеры больше недоступна.")
+        return false
+    end
+
+    -- 3) Групповой якорь selfcam больше не нужен (streamcam — трансляция цели).
+    despawnGroupAnchor(groupAnchorKey(group))
+
+    local targetName = callMethod(target, "GetName") or entry.targetName or "?"
+    local attached = 0
+    local skippedNoActionCam = 0
+    local members = groupMembers(group)
+    for index = 1, #members do
+        local member = members[index]
+        if member ~= nil
+            and not sameUnit(member, target)
+            and sameMap(member, target) then
+            if not isActionCamEnabled(member) then
+                skippedNoActionCam = skippedNoActionCam + 1
+            elseif sameUnit(member, player) then
+                -- Вызывающий уже смотрит на цель: ауру не дублируем, только
+                -- просим клиент плавно перестроить камеру.
+                sendSmoothFocus(member, true)
+                attached = attached + 1
+            elseif attachMemberSilent(member, target) then
+                attached = attached + 1
+                notify(member, GROUP_PREFIX .. "Камера подключена к: " .. tostring(targetName)
+                    .. ". Личный выход: .rps camera off")
+            end
+        end
+    end
+
+    notifyGroupAttachResult(player, attached, skippedNoActionCam,
+        "Камера подключена к: ", targetName)
+    return false
+end
+
+local function handleGroupCommand(player, action, args)
+    local group = requireGroupPermission(player)
+    if group == nil then
+        return false
+    end
+    if action == "targetcam" then
+        return handleGroupTargetCam(player, group, args)
+    end
+    if action == "selfcam" then
+        return handleGroupSelfCam(player, group, args)
+    end
+    if action == "streamcam" then
+        return handleGroupStreamCam(player, group, args)
+    end
+    if action == "stopcam" then
+        return stopGroupCamera(player, group)
+    end
+    return false
+end
+
+-- ---------------------------------------------------------------------------
 -- Ответы
 -- ---------------------------------------------------------------------------
 local function sendStatus(player)
@@ -484,6 +1190,9 @@ local function handleCameraCommand(player, args)
         -- Нет цели (или выбран сам игрок): активную камеру снимаем.
         if activeCameras[playerKey(player)] then
             detachCamera(player)
+            -- Возврат камеры: сбрасываем клиентский плавный переход, но только
+            -- если камера действительно была (иначе лишнего AIO-вызова нет).
+            sendSmoothFocus(player, false)
             notify(player, COLOR_PREFIX .. "Камера возвращена на персонажа.")
         else
             sendNoSelectionHint(player)
@@ -505,7 +1214,11 @@ local function handleCameraCommand(player, args)
     end
 
     if lowered == "off" or lowered == "stop" or lowered == "reset" or lowered == "leave" then
+        local hadCamera = activeCameras[playerKey(player)] ~= nil
         detachCamera(player)
+        if hadCamera then
+            sendSmoothFocus(player, false)
+        end
         notify(player, COLOR_PREFIX .. "Камера возвращена на персонажа.")
         return false
     end
@@ -562,7 +1275,32 @@ function M.HandleCommand(player, command)
     end
 
     local subcommand, args = (tail or ""):match("^(%S*)%s*(.*)$")
-    if not subcommand or subcommand:lower() ~= "camera" then
+    if not subcommand or subcommand == "" then
+        return true
+    end
+    local subLower = subcommand:lower()
+
+    -- `.rps group targetcam|selfcam|streamcam|stopcam` — групповая
+    -- камера. ВАЖНО: любое ДРУГОЕ `.rps group ...` (и `.rps group` без action)
+    -- возвращает true, иначе мы перехватили бы чужие групповые команды.
+    if subLower == "group" then
+        -- Консоль: не наш случай, пусть команда идёт дальше.
+        if not player then
+            return true
+        end
+        local action, rest = (args or ""):match("^(%S*)%s*(.*)$")
+        local actionLower = (action or ""):lower()
+        if actionLower ~= "targetcam" and actionLower ~= "selfcam"
+            and actionLower ~= "streamcam"
+            and actionLower ~= "stopcam" then
+            return true
+        end
+        -- Групповые команды не троттлятся: один вызов намеренно вешает ауры
+        -- многим участникам, а серия команд подряд должна срабатывать.
+        return handleGroupCommand(player, actionLower, rest or "")
+    end
+
+    if subLower ~= "camera" then
         return true
     end
 
@@ -593,6 +1331,30 @@ function M.GetActive(player)
     return activeCameras[playerKey(player)]
 end
 
+-- Экспорт для тестов: запись якоря selfcam { guid, mapId, unit } или nil.
+function M.GetGroupAnchor(group)
+    if group == nil then return nil end
+    local key = groupAnchorKey(group)
+    if key == nil then return nil end
+    return groupAnchors[key]
+end
+
+-- Диагностика/тесты: включён ли клиентский ActionCam у участника. Именно этот
+-- предикат решает, трогать ли камеру в групповых командах (см. шапку файла).
+M.IsActionCamEnabled = isActionCamEnabled
+
+-- Диагностика/тесты: ключ игрока — ВСЕГДА строка tostring(GetGUIDLow()).
+-- В Eluna 12.1.5 GetGUIDLow() возвращает новый uint64 userdata на каждый
+-- вызов, поэтому ключом таблицы он быть не может (см. guidLow).
+M.PlayerKey = playerKey
+
+-- Общая остановка группового показа: `.rps group stopcam` и
+-- `.rps group targetcam|selfcam|streamcam off|stop|reset|leave`.
+function M.StopGroupCamera(player, group)
+    if group == nil then return false end
+    return stopGroupCamera(player, group)
+end
+
 -- ---------------------------------------------------------------------------
 -- Player events
 -- ---------------------------------------------------------------------------
@@ -619,6 +1381,27 @@ local function OnPlayerLogout(_, player)
                 activeCameras[watcherKey] = nil
                 lastCommandAt[watcherKey] = nil
             end
+        end
+    end
+
+    -- 3) Групповой якорь (selfcam): если на нём не осталось ни одного активного
+    --    наблюдателя — деспавним, чтобы не копить WORLD_TRIGGER в мире.
+    for anchorKey, anchorEntry in pairs(groupAnchors) do
+        local anchorGuid = anchorEntry and anchorEntry.guid
+        local hasWatcher = false
+        if anchorGuid ~= nil then
+            local anchorGuidText = tostring(anchorGuid)
+            for _, entry in pairs(activeCameras) do
+                if entry and entry.targetGuid ~= nil
+                    and tostring(entry.targetGuid) == anchorGuidText then
+                    hasWatcher = true
+                    break
+                end
+            end
+        end
+        if not hasWatcher then
+            -- Удаление текущего ключа внутри pairs допустимо в Lua.
+            despawnGroupAnchor(anchorKey)
         end
     end
 end
@@ -657,10 +1440,14 @@ if currentStateMapId() == -1 then
             end
             NobleNext.Log("Camera", string.format(
                 "ON_COMMAND (%d) / ON_LOGOUT (%d) registered in WORLD state; "
-                    .. "bind sight spells [%s] applied via Unit:AddAura (view only).",
+                    .. "bind sight spells [%s] applied via Unit:AddAura (view only); "
+                    .. ".rps group targetcam/selfcam/streamcam/stopcam enabled "
+                    .. "(ActionCam-gated, anchor entry %d, TempSummonType %d).",
                 PLAYER_EVENT_ON_COMMAND,
                 PLAYER_EVENT_ON_LOGOUT,
-                table.concat(parts, ", ")
+                table.concat(parts, ", "),
+                WORLD_TRIGGER_ENTRY,
+                TEMPSUMMON_MANUAL_DESPAWN
             ))
         end
     else

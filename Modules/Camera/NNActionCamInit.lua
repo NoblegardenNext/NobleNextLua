@@ -79,7 +79,9 @@ end
 -- Троттлинг: 300 мс на игрока, GetCurrTime() в миллисекундах
 -- ---------------------------------------------------------------------------
 local lastCommandAt = {}
--- [guidLow] = "on" | "full" | "off" — для toggle без аргументов
+-- [playerKey(player)] = "basic" | "full" | "off" — для toggle без аргументов.
+-- Ключ — ВСЕГДА строка (см. playerKey): таблица не может использовать
+-- uint64 userdata как стабильный ключ.
 local playerMode = {}
 
 local function nowMs()
@@ -92,11 +94,25 @@ local function nowMs()
     return os.time() * 1000
 end
 
+--- Ключ игрока для playerMode/lastCommandAt.
+---
+--- КРИТИЧЕСКИ ВАЖНО: в Eluna 12.1.5 GetGUIDLow() возвращает uint64 userdata,
+--- а НЕ число. Каждый вызов создаёт новый userdata-объект, поэтому сырой
+--- userdata как ключ таблицы никогда не совпадал между вызовами:
+--- playerMode[low] писался одним объектом, а читался другим, из-за чего
+--- IsEnabled(member) всегда возвращал false (ActionCam «не включался» для
+--- групповых камер). Поэтому ключ таблицы — ВСЕГДА строка tostring(low):
+--- tostring у userdata стабилен и не зависит от identity объекта.
 local function playerKey(player)
+    if player == nil then
+        return "unknown"
+    end
     if type(player.GetGUIDLow) == "function" then
         local ok, low = pcall(player.GetGUIDLow, player)
         if ok and low ~= nil then
-            return low
+            -- tostring обязателен и для числа, и для uint64 userdata: только
+            -- строка даёт одинаковый ключ на каждом вызове.
+            return tostring(low)
         end
     end
     if type(player.GetGUID) == "function" then
@@ -123,6 +139,54 @@ local function isThrottled(player)
     end
     lastCommandAt[key] = now
     return false
+end
+
+-- ---------------------------------------------------------------------------
+-- Публичное состояние ActionCam
+-- ---------------------------------------------------------------------------
+-- Канонические значения playerMode: "basic" | "full" (включено), "off"
+-- (выключено). "on" больше не выставляется, но читается как legacy-алиас
+-- включённого состояния — старые сессии/сохранённые значения не ломаются.
+local ENABLED_MODES = {
+    basic = true,
+    full  = true,
+    on    = true,
+}
+
+--- Безопасно достаёт режим игрока. pcall вокруг playerKey: IsEnabled/SetEnabled
+--- публичные, и мусорный/чужой аргумент не должен ронять чужой модуль.
+local function modeOf(player)
+    if player == nil then
+        return nil
+    end
+    local ok, key = pcall(playerKey, player)
+    if not ok or key == nil then
+        return nil
+    end
+    return playerMode[key]
+end
+
+--- M.IsEnabled(player) — включён ли ActionCam у игрока.
+--- true для "basic"/"full" (и legacy "on"), false для "off"/nil.
+--- Используется NNCameraInit.lua для фильтрации групповых камер
+--- (targetcam/selfcam/streamcam) только на игроков с включённым ActionCam.
+function M.IsEnabled(player)
+    return ENABLED_MODES[modeOf(player)] == true
+end
+
+--- M.SetEnabled(player, enabled) — включить/выключить состояние ActionCam.
+--- true -> "basic", false/nil -> "off". AIO-трафик НЕ создаёт: это способ
+--- синхронизировать серверное состояние (например, после ReportState).
+function M.SetEnabled(player, enabled)
+    if player == nil then
+        return false
+    end
+    local ok, key = pcall(playerKey, player)
+    if not ok or key == nil then
+        return false
+    end
+    playerMode[key] = enabled and "basic" or "off"
+    return true
 end
 
 -- ---------------------------------------------------------------------------
@@ -204,14 +268,14 @@ local function handleActionCamCommand(player, args)
             playerMode[key] = "off"
             sendApply(player, "off")
         else
-            playerMode[key] = "on"
+            playerMode[key] = "basic"
             sendApply(player, "basic")
         end
         return false
     end
 
     if sub == "on" or sub == "basic" or sub == "1" then
-        playerMode[key] = "on"
+        playerMode[key] = "basic"
         sendApply(player, "basic")
         return false
     end
@@ -239,6 +303,13 @@ local function handleActionCamCommand(player, args)
             notify(player, COLOR_ERROR .. PREFIX .. "Недопустимое значение плеча: "
                 .. rest .. " (допустимо от -3 до 3).")
             return false
+        end
+        -- Плечо — это уже ActionCam-настройка: если игрок до этого не включал
+        -- режим (nil/"off"), считаем ActionCam включённой (basic), чтобы
+        -- групповые камеры видели его как активного. Плечо 0 ничего не значит
+        -- и состояние не меняет.
+        if value ~= 0 and (playerMode[key] == nil or playerMode[key] == "off") then
+            playerMode[key] = "basic"
         end
         sendApply(player, "shoulder", value)
         return false
@@ -356,5 +427,52 @@ if currentStateMapId() == -1 then
         logError("RegisterPlayerEvent unavailable; .rps actioncam not registered")
     end
 end
+
+-- ---------------------------------------------------------------------------
+-- AIO-хендлеры (серверная сторона канала NNActionCam)
+-- ---------------------------------------------------------------------------
+-- Клиент может сообщить своё фактическое состояние (например, если Apply не
+-- дошёл или игрок переключал камеру вручную). Состояние по-прежнему живёт в
+-- playerMode и читается через M.IsEnabled/M.SetEnabled.
+local function isEnabledPayload(value)
+    if value == true or value == 1 then
+        return true
+    end
+    if type(value) == "string" then
+        local text = value:lower()
+        return text == "1" or text == "true" or text == "on"
+            or text == "basic" or text == "full"
+    end
+    return false
+end
+
+if AIO and type(AIO.AddHandlers) == "function" then
+    local Handlers = AIO.AddHandlers(HANDLER_NAME, {})
+    if type(Handlers) == "table" then
+        --- Handlers.ReportState(player, enabled) — enabled: true/false, 1/0,
+        --- "on"/"off", "basic"/"full".
+        Handlers.ReportState = function(player, enabled)
+            if player == nil then
+                return false
+            end
+            M.SetEnabled(player, isEnabledPayload(enabled))
+            return true
+        end
+    else
+        logError("AIO.AddHandlers returned no handler table; ReportState unavailable")
+    end
+else
+    logError("AIO.AddHandlers unavailable; ActionCam state reporting disabled")
+end
+
+-- ---------------------------------------------------------------------------
+-- Публичный API состояния (без циклического require)
+-- ---------------------------------------------------------------------------
+-- NNCameraInit.lua фильтрует групповые камеры (targetcam/selfcam/streamcam)
+-- через NobleNext.ActionCam.IsEnabled(member). Регистрация здесь, а не через
+-- require(): Modules.Camera.NNCameraInit <-> Modules.Camera.NNActionCamInit
+-- иначе образовали бы цикл (00_NobleNext.lua грузит ActionCam раньше Camera).
+NobleNext.ActionCam = M
+_G.NN_ACTIONCAM_API = M
 
 return M

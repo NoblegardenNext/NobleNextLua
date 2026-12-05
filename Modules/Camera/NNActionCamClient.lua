@@ -16,12 +16,22 @@
         "shoulder", <num>  — только test_cameraOverShoulder (-3..3)
         "status"           — вывести текущие CVar в чат
 
+    Плавность поворота камеры (три дополнительных CVar: cameraYawSmoothSpeed,
+    cameraPitchSmoothSpeed, cameraSmoothStyle) задаётся пресетами basic/full/off.
+    Временный «особо плавный» переход — отдельный метод канала:
+        SmoothFocus(<enabled>) — true: снимок текущих значений + 35/12/4,
+                                 false: восстановить снимок и очистить его.
+
     WoW 12.1.5: `/console ActionCam on` не работает, поэтому основной
     механизм — прямые C_CVar.SetCVar (SetCVar в старых клиентах).
-    ConsoleExec("ActionCam ...") вызывается лишь как best-effort дополнение.
+    ConsoleExec("ActionCam ...") вызывается лишь как best-effort дополнение,
+    причём ТОЛЬКО ДО установки CVar из PRESETS: встроенная команда ActionCam
+    перезаписывает test_camera* обратно в 0, поэтому наши значения обязаны
+    применяться после неё (см. bugfix со скриншота: test_cameraOverShoulder=0).
 
     Публичный глобал для локальной интеграции/тестов:
         _G.NobleNextActionCam.Apply(mode, value)
+        _G.NobleNextActionCam.SmoothFocus(enabled)
 ]]
 
 local AIO = AIO or require("AIO")
@@ -59,7 +69,30 @@ local PRESET_ORDER = {
     "test_cameraTargetFocusInteractEnable",
     "CameraKeepCharacterCentered",
     "CameraReduceUnexpectedMovement",
+    -- Плавность поворота камеры (12.1.5): применяется последней, чтобы батч
+    -- не влиял на уже пересчитанные клиентом test_camera* значения.
+    "cameraYawSmoothSpeed",
+    "cameraPitchSmoothSpeed",
+    "cameraSmoothStyle",
 }
+
+-- Три CVar плавности. Для SmoothFocus(true) нужен их полный список, а для
+-- восстановления — исходные значения, снятые до первого включения.
+local SMOOTH_CVARS = {
+    "cameraYawSmoothSpeed",
+    "cameraPitchSmoothSpeed",
+    "cameraSmoothStyle",
+}
+
+-- Особо плавный переход, который ставит Handlers.SmoothFocus(_, true).
+local SMOOTH_FOCUS_VALUES = {
+    cameraYawSmoothSpeed   = "35",
+    cameraPitchSmoothSpeed = "12",
+    cameraSmoothStyle      = "4",
+}
+
+-- Снимок CVar плавности на момент первого SmoothFocus(true); nil — снимка нет.
+local savedSmooth = nil
 
 -- Пресеты CVar для WoW 12.1.5. Значения — всегда строки (как в C_CVar.SetCVar).
 local PRESETS = {
@@ -75,6 +108,9 @@ local PRESETS = {
         test_cameraTargetFocusInteractEnable       = "0",
         CameraKeepCharacterCentered                = "0",
         CameraReduceUnexpectedMovement             = "0",
+        cameraYawSmoothSpeed                       = "55",
+        cameraPitchSmoothSpeed                     = "18",
+        cameraSmoothStyle                          = "4",
     },
     -- Кинематографичный ActionCam с фокусом на цели/интеракции.
     full = {
@@ -88,6 +124,9 @@ local PRESETS = {
         test_cameraTargetFocusInteractEnable       = "1",
         CameraKeepCharacterCentered                = "0",
         CameraReduceUnexpectedMovement             = "0",
+        cameraYawSmoothSpeed                       = "45",
+        cameraPitchSmoothSpeed                     = "15",
+        cameraSmoothStyle                          = "4",
     },
     -- Сброс: все test_camera* в 0, кроме безопасных значений по умолчанию.
     off = {
@@ -101,6 +140,9 @@ local PRESETS = {
         test_cameraTargetFocusInteractEnable       = "0",
         CameraKeepCharacterCentered                = "1",
         CameraReduceUnexpectedMovement             = "0",
+        cameraYawSmoothSpeed                       = "180",
+        cameraPitchSmoothSpeed                     = "45",
+        cameraSmoothStyle                          = "1",
     },
 }
 
@@ -240,7 +282,16 @@ local function SuppressExperimentalCVarWarning()
     end
 end
 
-local function TryConsoleExec(presetName)
+--- Best-effort консольная команда пресета.
+---
+--- ВАЖНО (bugfix со скриншота): вызывается ДО батча SetCVar. Встроенный
+--- клиентский `ActionCam basic/full/off` перезаписывает
+--- test_cameraOverShoulder / test_cameraHeadMovementStrength обратно в 0,
+--- поэтому если выполнить его ПОСЛЕ наших SetCVar, пресет из PRESETS
+--- проигрывает и на скриншоте получались 0 вместо 0.85 / 0.35. Теперь
+--- консоль идёт первой, а значения из PRESETS[mode] применяются после и
+--- всегда побеждают.
+local function RunConsoleBestEffort(presetName)
     local command = CONSOLE_COMMANDS[presetName]
     if not command or type(ConsoleExec) ~= "function" then
         return false
@@ -257,6 +308,9 @@ local function ApplyPreset(presetName, shoulderOverride)
         return false
     end
     local restore = SuppressExperimentalCVarWarning()
+    -- Порядок принципиален: console-best-effort ДО цикла, иначе встроенный
+    -- ActionCam затрёт наши CVar нулями (см. комментарий у функции выше).
+    RunConsoleBestEffort(presetName)
     local applied = false
     for index = 1, #PRESET_ORDER do
         local name = PRESET_ORDER[index]
@@ -293,7 +347,6 @@ function Handlers.Apply(_, mode, value)
             shoulder = FormatNumber(numeric)
         end
         ApplyPreset("basic", shoulder)
-        TryConsoleExec("basic")
         Print(COLOR_SUCCESS .. PREFIX .. "Включён режим: базовый (плечо "
             .. tostring(shoulder or PRESETS.basic.test_cameraOverShoulder) .. ").")
         return true
@@ -301,14 +354,12 @@ function Handlers.Apply(_, mode, value)
 
     if requested == "full" then
         ApplyPreset("full", nil)
-        TryConsoleExec("full")
         Print(COLOR_SUCCESS .. PREFIX .. "Включён режим: полный.")
         return true
     end
 
     if requested == "off" or requested == "reset" or requested == "default" then
         ApplyPreset("off", nil)
-        TryConsoleExec("off")
         Print(COLOR_SUCCESS .. PREFIX .. "Режим отключён (камера по умолчанию).")
         return true
     end
@@ -337,6 +388,12 @@ function Handlers.Apply(_, mode, value)
             .. tostring(GetCVarSafe("test_cameraDynamicPitch") or "?"))
         Print("  test_cameraHeadMovementStrength = "
             .. tostring(GetCVarSafe("test_cameraHeadMovementStrength") or "?"))
+        Print("  cameraYawSmoothSpeed = "
+            .. tostring(GetCVarSafe("cameraYawSmoothSpeed") or "?"))
+        Print("  cameraPitchSmoothSpeed = "
+            .. tostring(GetCVarSafe("cameraPitchSmoothSpeed") or "?"))
+        Print("  cameraSmoothStyle = "
+            .. tostring(GetCVarSafe("cameraSmoothStyle") or "?"))
         return true
     end
 
@@ -344,10 +401,121 @@ function Handlers.Apply(_, mode, value)
     return false
 end
 
+-- ---------------------------------------------------------------------------
+-- Плавность поворота: временный снимок CVar
+-- ---------------------------------------------------------------------------
+--- Нормализует AIO-аргумент к true/false. AIO обычно передаёт boolean, но
+--- строки/числа из /script-вызовов тоже принимаем.
+local function NormalizeFlag(enabled)
+    if enabled == true or enabled == 1 then
+        return true
+    end
+    if enabled == false or enabled == 0 then
+        return false
+    end
+    if type(enabled) == "string" then
+        local text = enabled:lower()
+        if text == "true" or text == "1" or text == "on" then
+            return true
+        end
+        if text == "false" or text == "0" or text == "off" then
+            return false
+        end
+    end
+    return nil
+end
+
+--- Снимок CVar плавности для SmoothFocus: берётся
+--- один раз, повторные вызовы не затирают исходные значения значениями
+--- временного режима (иначе restore вернул бы 30/12/4 или 35/12/4).
+local function SnapshotSmoothValues()
+    if savedSmooth ~= nil then
+        return savedSmooth
+    end
+    local snapshot = {}
+    for index = 1, #SMOOTH_CVARS do
+        local name = SMOOTH_CVARS[index]
+        local current = GetCVarSafe(name)
+        if current ~= nil then
+            snapshot[name] = current
+        end
+    end
+    savedSmooth = snapshot
+    return snapshot
+end
+
+--- Восстанавливает снимок (если он был) и очищает его. Возвращает true,
+--- если хотя бы одно значение удалось записать обратно.
+local function RestoreSmoothValues()
+    if savedSmooth == nil then
+        return false
+    end
+    local snapshot = savedSmooth
+    local restore = SuppressExperimentalCVarWarning()
+    local restored = false
+    for index = 1, #SMOOTH_CVARS do
+        local name = SMOOTH_CVARS[index]
+        local value = snapshot[name]
+        if value ~= nil and SetCVarSafe(name, value) then
+            restored = true
+        end
+    end
+    restore()
+    savedSmooth = nil
+    return restored
+end
+
+--- Handlers.SmoothFocus(player, enabled) — AIO "NNActionCam" / "SmoothFocus".
+--- true:  один раз сохраняет текущие cameraYawSmoothSpeed/PitchSmoothSpeed/
+---        SmoothStyle и ставит особо плавный переход 35/12/4.
+--- false: восстанавливает снимок (если он был) и очищает его.
+--- player не нужен; первый аргумент присутствует по протоколу AIO.
+function Handlers.SmoothFocus(_, enabled)
+    local requested = NormalizeFlag(enabled)
+    if requested == nil then
+        Print(COLOR_ERROR .. PREFIX .. "SmoothFocus: ожидается true или false.")
+        return false
+    end
+
+    if requested then
+        -- Снимок делается один раз: повторный true не должен затирать
+        -- исходные значения значениями самого SmoothFocus.
+        SnapshotSmoothValues()
+
+        local restore = SuppressExperimentalCVarWarning()
+        local applied = false
+        for index = 1, #SMOOTH_CVARS do
+            local name = SMOOTH_CVARS[index]
+            if SetCVarSafe(name, SMOOTH_FOCUS_VALUES[name]) then
+                applied = true
+            end
+        end
+        restore()
+
+        Print(COLOR_SUCCESS .. PREFIX .. "Плавный поворот включён (yaw "
+            .. SMOOTH_FOCUS_VALUES.cameraYawSmoothSpeed .. ", pitch "
+            .. SMOOTH_FOCUS_VALUES.cameraPitchSmoothSpeed .. ", стиль "
+            .. SMOOTH_FOCUS_VALUES.cameraSmoothStyle .. ").")
+        return applied
+    end
+
+    -- false: восстанавливаем именно снимок, а не хардкод пресета.
+    if savedSmooth == nil then
+        return true
+    end
+    local restored = RestoreSmoothValues()
+
+    Print(COLOR_SUCCESS .. PREFIX .. "Плавный поворот: восстановлены прежние значения.")
+    return restored
+end
+
 -- Публичный глобал: локальные тесты и интеграция без AIO-транспорта.
 _G.NobleNextActionCam = _G.NobleNextActionCam or {}
 _G.NobleNextActionCam.Apply = function(mode, value)
     return Handlers.Apply(nil, mode, value)
+end
+_G.NobleNextActionCam.SmoothFocus = function(enabled)
+    return Handlers.SmoothFocus(nil, enabled)
 end
 _G.NobleNextActionCam.Presets = PRESETS
 
