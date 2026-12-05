@@ -53,6 +53,11 @@ local MODULES = {
     "Modules.WorldSettings.NNWorldSettingsClient",
     "Modules.Collection.NNCollectionInit",
     "Modules.Collection.NNCollectionClient",
+    "Modules.Camera.NNActionCamClient",
+    "Modules.Camera.NNActionCamInit",
+    "Modules.Camera.NNCameraInit",
+    "Modules.Countdown.NNCountdownClient",
+    "Modules.Countdown.NNCountdownInit",
 }
 
 _G.NN_BOOTSTRAP_ACTIVE = true
