@@ -1,7 +1,8 @@
 --[[ Modules/WorldSettings/NNWorldSettingsClient.lua — окна режима настройки мира
 
     Этот файл уходит игроку через AIO и собирает окна из виджетов аддона NobleNextLib:
-      - меню настройки своей гошки;
+      - меню настройки своей гошки, из него же открываются коллекция объектов и панель правки
+        (их окна собирает Modules/Collection/NNCollectionClient.lua);
       - редактор записки;
       - окно чтения записки (его видит любой игрок, кликнувший по гошке с запиской).
     Если аддона NobleNextLib у игрока нет, вместо окна в чат выводится строка.
@@ -37,7 +38,7 @@ local MODE_AURA_SPELL_ID = 1500020
 local CHAT_PREFIX = "|cff66ccff[Настройка мира]|r "
 local NOTE_CHAT_PREFIX = "|cff66ccff[Записка]|r "
 local WINDOW_WIDTH = 320
-local WINDOW_HEIGHT = 270
+local WINDOW_HEIGHT = 334
 local BUTTON_WIDTH = 240
 local NOTE_WINDOW_WIDTH = 440
 local NOTE_WINDOW_HEIGHT = 380
@@ -50,7 +51,7 @@ local AURA_RECHECK_DELAY = 1
 
 local Handlers = AIO.AddHandlers(HANDLER_NAME, {})
 
-local menu          -- собранное окно меню: mini, name, behavior, status, clear, note
+local menu          -- собранное окно меню: mini, name, behavior, status, clear, note, setTeleport, move, pickUp
 local editor        -- собранный редактор записки: mini, title, edit, counter, status
 local reader        -- собранное окно чтения: mini, scroll, child, text
 local buildProblems = {} -- [функция сборки окна] = почему окно не собралось; повторно его не собираем
@@ -75,7 +76,9 @@ local function MapName(mapId)
 end
 
 -- state: { name = название гошки, behavior = "none", "teleport" или "note",
---          teleport = { map, x, y, z }, noteTitle, noteText = заголовок и текст записки с одиночными чертами }
+--          teleport = { map, x, y, z }, noteTitle, noteText = заголовок и текст записки с одиночными чертами,
+--          canSetBehavior = false, если на гошку этого типа телепорт и записка не вешаются,
+--          canPickUp = true, если гошку можно двигать и убирать в коллекцию }
 local function BehaviorLine(state)
     local teleport = state.teleport
     if state.behavior == "teleport" and type(teleport) == "table" then
@@ -112,6 +115,12 @@ local function ShowState(state)
     menu.behavior:SetText(BehaviorLine(state))
     menu.clear:SetEnabled(state.behavior ~= "none")
     menu.note:SetText(state.behavior == "note" and "Изменить записку" or "Сделать запиской")
+    -- Ядро без коллекции этих полей не присылает: тогда телепорт и записка работают как раньше,
+    -- а кнопки коллекции выключены.
+    menu.setTeleport:SetEnabled(state.canSetBehavior ~= false)
+    menu.note:SetEnabled(state.canSetBehavior ~= false)
+    menu.move:SetEnabled(state.canPickUp == true)
+    menu.pickUp:SetEnabled(state.canPickUp == true)
 end
 
 local function SetStatus(label, ok, message)
@@ -290,6 +299,52 @@ local function OpenEditor()
     editor.title:SetFocus()
 end
 
+-- Коллекция объектов - отдельный модуль (Modules/Collection). Его клиентская часть отдаёт меню
+-- свои действия таблицей NobleNextCollection. Если тот файл до клиента не дошёл, таблицы нет.
+local function Collection()
+    local collection = _G.NobleNextCollection
+    if type(collection) == "table" then
+        return collection
+    end
+    SetStatus(menu.status, false, "Коллекция объектов сейчас недоступна.")
+    return nil
+end
+
+local function OpenCollection()
+    local collection = Collection()
+    if collection then
+        collection.RequestOpen()
+    end
+end
+
+-- Открывает панель правки выбранной гошки: сдвиг, поворот, размер, перестановка прицелом.
+local function OpenMover()
+    local collection = Collection()
+    if collection then
+        collection.OpenEditor()
+    end
+end
+
+-- Убирает выбранную гошку в коллекцию. Игрока переспрашивает модуль коллекции, он же сообщает итог.
+local function PickUpToCollection()
+    local collection = Collection()
+    if not collection then
+        return
+    end
+
+    collection.ConfirmPickUp(menuState.name, function(ok, message)
+        if ok then
+            -- Гошки больше нет в мире: настраивать нечего.
+            CloseMenu()
+            print(CHAT_PREFIX .. tostring(message))
+        elseif menu.mini:IsShown() then
+            SetStatus(menu.status, false, message)
+        else
+            print(CHAT_PREFIX .. tostring(message))
+        end
+    end)
+end
+
 local function BuildMenu()
     local Lib = _G.NobleNextLib
     -- Окно не закрывается по Escape: с открытым меню игрок идёт к точке телепорта.
@@ -313,15 +368,39 @@ local function BuildMenu()
     behavior:SetPoint("TOPRIGHT", name, "BOTTOMRIGHT", 0, -8)
     behavior:SetJustifyH("LEFT")
 
-    local close = Lib.Widgets.CreateButton(body, { text = "Закрыть", width = 100, onClick = CloseMenu })
-    close:SetPoint("BOTTOM", body, "BOTTOM", 0, 10)
+    local close = Lib.Widgets.CreateButton(body, { text = "Закрыть", width = 118, onClick = CloseMenu })
+    close:SetPoint("BOTTOMLEFT", body, "BOTTOM", 2, 10)
+
+    local collection = Lib.Widgets.CreateButton(body, {
+        text = "Коллекция",
+        width = 118,
+        tooltip = "Открыть сундук объектов",
+        onClick = OpenCollection,
+    })
+    collection:SetPoint("BOTTOMRIGHT", body, "BOTTOM", -2, 10)
+
+    local pickUp = Lib.Widgets.CreateButton(body, {
+        text = "Убрать в коллекцию",
+        width = BUTTON_WIDTH,
+        tooltip = "Объект исчезнет из мира и вернётся в ваш сундук",
+        onClick = PickUpToCollection,
+    })
+    pickUp:SetPoint("BOTTOM", body, "BOTTOM", 0, 46)
+
+    local move = Lib.Widgets.CreateButton(body, {
+        text = "Переместить",
+        width = BUTTON_WIDTH,
+        tooltip = "Сдвинуть, повернуть, изменить размер или переставить объект",
+        onClick = OpenMover,
+    })
+    move:SetPoint("BOTTOM", pickUp, "TOP", 0, 6)
 
     local clear = Lib.Widgets.CreateButton(body, {
         text = "Убрать поведение",
         width = BUTTON_WIDTH,
         onClick = function() AIO.Handle(HANDLER_NAME, "Clear") end,
     })
-    clear:SetPoint("BOTTOM", close, "TOP", 0, 14)
+    clear:SetPoint("BOTTOM", move, "TOP", 0, 14)
 
     -- Подпись кнопки меняет ShowState: «Сделать запиской» или «Изменить записку».
     local note = Lib.Widgets.CreateButton(body, {
@@ -345,7 +424,10 @@ local function BuildMenu()
     status:SetPoint("BOTTOM", setTeleport, "TOP", 0, 8)
     status:SetWidth(WINDOW_WIDTH - 40)
 
-    return { mini = mini, name = name, behavior = behavior, status = status, clear = clear, note = note }
+    return {
+        mini = mini, name = name, behavior = behavior, status = status, clear = clear, note = note,
+        setTeleport = setTeleport, move = move, pickUp = pickUp,
+    }
 end
 
 -- Записка в чат, если окно чтения собрать не удалось. Длинную записку показываем не целиком,

@@ -104,8 +104,10 @@ local function KeepEmptyLines(text)
     return (text:gsub("\n\n", "\n \n"))
 end
 
--- Состояние выбранной гошки для окна меню: { name, behavior, teleport, noteTitle, noteText } или nil.
--- nil значит, что настраивать нечего: режим выключен или гошку удалили.
+-- Состояние выбранной гошки для окна меню: { name, behavior, teleport, noteTitle, noteText,
+-- canSetBehavior, canPickUp } или nil. nil значит, что настраивать нечего: режим выключен или гошку удалили.
+-- canSetBehavior - на гошку можно повесить телепорт или записку; canPickUp - её можно двигать и
+-- убирать в коллекцию (Modules/Collection). Ядро без коллекции этих полей не отдаёт.
 -- Номер гошки клиенту не отправляется: сервер сам помнит, какую гошку выбрал игрок.
 local function MenuState(player)
     local state = player:WorldSettingsGetState()
@@ -118,6 +120,8 @@ local function MenuState(player)
         teleport = state.teleport,
         noteTitle = state.noteTitle,
         noteText = state.noteText and KeepEmptyLines(state.noteText),
+        canSetBehavior = state.canSetBehavior,
+        canPickUp = state.canPickUp,
     }
 end
 
