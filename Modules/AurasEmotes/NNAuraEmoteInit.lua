@@ -1,5 +1,5 @@
 -----------------------------------------------------------------------------------
--- АУРЫ И ЭМОЦИИ — серверные команды .rps paura / .rps pemote
+-- АУРЫ И ЭМОЦИИ — серверные команды .rps paura / .rps taura / .rps pemote
 -----------------------------------------------------------------------------------
 -- Применение/снятие идёт строго на самого игрока: выбранная цель игнорируется.
 -- Белый список: Modules/AurasEmotes/NNAuraEmoteData.lua
@@ -199,65 +199,114 @@ local function sendAuraUnknown(player, arg)
     notify(player, COLOR_ERROR .. "[Ауры]|r Неизвестный ID ауры: " .. tostring(arg) .. ".")
 end
 
-local function sendAuraHelp(player)
+local function targetDisplayName(unit)
+    if unit and type(unit.GetName) == "function" then
+        local ok, name = pcall(unit.GetName, unit)
+        if ok and type(name) == "string" and name ~= "" then
+            return name
+        end
+    end
+    return "цель"
+end
+
+local function sendAuraHelp(player, targetMode)
+    if targetMode then
+        notify(player, COLOR_INFO .. "[Ауры]|r Команды (действуют на выбранную цель — игрока или НИП):")
+        notify(player, "  .rps taura <ID> — применить или снять ауру на цели")
+        notify(player, "  .rps taura off <ID> — снять ауру с цели")
+        notify(player, "  .rps taura remove <ID> — снять ауру с цели")
+        notify(player, "  .rps taura clear — снять все ауры из списка с цели")
+        notify(player, "  .rps taura help — эта справка")
+        return
+    end
     notify(player, COLOR_INFO .. "[Ауры]|r Команды (действуют только на вас):")
     notify(player, "  .rps paura <ID> — применить или снять ауру из списка")
     notify(player, "  .rps paura off <ID> — снять ауру")
     notify(player, "  .rps paura remove <ID> — снять ауру")
     notify(player, "  .rps paura clear — снять все ауры из списка")
+    notify(player, "  .rps taura <ID> — применить или снять ауру на выбранной цели")
     notify(player, "  .rps paura help — эта справка")
 end
 
-local function removeAuraById(player, id, entry)
-    unitRemoveAura(player, spellIdOf(entry))
-    notify(player, COLOR_SUCCESS .. "[Ауры]|r Снята аура #" .. tostring(id) .. ": " .. nameOf(entry) .. ".")
+local function resolveAuraTarget(player, targetMode)
+    if not targetMode then return player end
+    local target = type(player.GetSelection) == "function" and player:GetSelection() or nil
+    if not target then
+        notify(player, COLOR_ERROR .. "[Ауры]|r Выберите цель (игрока или НИП).")
+        return nil
+    end
+    return target
 end
 
-local function toggleAura(player, id, entry)
-    local spellId = spellIdOf(entry)
-    if unitHasAura(player, spellId) then
-        unitRemoveAura(player, spellId)
-        notify(player, COLOR_SUCCESS .. "[Ауры]|r Снята аура #" .. tostring(id) .. ": " .. nameOf(entry) .. ".")
+local function removeAuraById(player, target, targetMode, id, entry)
+    unitRemoveAura(target, spellIdOf(entry))
+    if targetMode then
+        notify(player, COLOR_SUCCESS .. "[Ауры]|r Снята аура #" .. tostring(id) .. " (" .. nameOf(entry) .. ") с цели: " .. targetDisplayName(target) .. ".")
     else
-        unitAddAura(player, spellId)
-        notify(player, COLOR_SUCCESS .. "[Ауры]|r Применена аура #" .. tostring(id) .. ": " .. nameOf(entry) .. ".")
+        notify(player, COLOR_SUCCESS .. "[Ауры]|r Снята аура #" .. tostring(id) .. ": " .. nameOf(entry) .. ".")
     end
 end
 
-local function clearAuras(player)
+local function toggleAura(player, target, targetMode, id, entry)
+    local spellId = spellIdOf(entry)
+    if unitHasAura(target, spellId) then
+        unitRemoveAura(target, spellId)
+        if targetMode then
+            notify(player, COLOR_SUCCESS .. "[Ауры]|r Снята аура #" .. tostring(id) .. " (" .. nameOf(entry) .. ") с цели: " .. targetDisplayName(target) .. ".")
+        else
+            notify(player, COLOR_SUCCESS .. "[Ауры]|r Снята аура #" .. tostring(id) .. ": " .. nameOf(entry) .. ".")
+        end
+    else
+        unitAddAura(target, spellId)
+        if targetMode then
+            notify(player, COLOR_SUCCESS .. "[Ауры]|r Применена аура #" .. tostring(id) .. " (" .. nameOf(entry) .. ") на цель: " .. targetDisplayName(target) .. ".")
+        else
+            notify(player, COLOR_SUCCESS .. "[Ауры]|r Применена аура #" .. tostring(id) .. ": " .. nameOf(entry) .. ".")
+        end
+    end
+end
+
+local function clearAuras(player, target, targetMode)
     local removed = 0
     for _, entry in pairs(AURAS) do
         if type(entry) == "table" then
             local spellId = tonumber(entry.spellId)
-            if spellId and spellId > 0 and unitHasAura(player, spellId) then
-                if unitRemoveAura(player, spellId) then
+            if spellId and spellId > 0 and unitHasAura(target, spellId) then
+                if unitRemoveAura(target, spellId) then
                     removed = removed + 1
                 end
             end
         end
     end
-    notify(player, COLOR_SUCCESS .. "[Ауры]|r Снято аур: " .. tostring(removed) .. ".")
+    if targetMode then
+        notify(player, COLOR_SUCCESS .. "[Ауры]|r Снято аур с цели " .. targetDisplayName(target) .. ": " .. tostring(removed) .. ".")
+    else
+        notify(player, COLOR_SUCCESS .. "[Ауры]|r Снято аур: " .. tostring(removed) .. ".")
+    end
 end
 
-local function handleAuraCommand(player, args)
+local function handleAuraCommand(player, args, targetMode)
     local arg, rest = args:match("^(%S*)%s*(.*)$")
     arg = arg or ""
     rest = rest or ""
     local lowered = arg:lower()
+    local cmdName = targetMode and "taura" or "paura"
 
     if arg == "" or lowered == "help" then
-        sendAuraHelp(player)
+        sendAuraHelp(player, targetMode)
         return false
     end
 
     if lowered == "clear" then
-        clearAuras(player)
+        local target = resolveAuraTarget(player, targetMode)
+        if not target then return false end
+        clearAuras(player, target, targetMode)
         return false
     end
 
     if lowered == "off" or lowered == "remove" then
         if rest == "" then
-            notify(player, COLOR_ERROR .. "[Ауры]|r Использование: .rps paura " .. lowered .. " <ID>.")
+            notify(player, COLOR_ERROR .. "[Ауры]|r Использование: .rps " .. cmdName .. " " .. lowered .. " <ID>.")
             return false
         end
         local id = parseId(rest, 1)
@@ -266,7 +315,9 @@ local function handleAuraCommand(player, args)
             sendAuraUnknown(player, trim(rest))
             return false
         end
-        removeAuraById(player, id, entry)
+        local target = resolveAuraTarget(player, targetMode)
+        if not target then return false end
+        removeAuraById(player, target, targetMode, id, entry)
         return false
     end
 
@@ -276,7 +327,9 @@ local function handleAuraCommand(player, args)
         sendAuraUnknown(player, arg)
         return false
     end
-    toggleAura(player, id, entry)
+    local target = resolveAuraTarget(player, targetMode)
+    if not target then return false end
+    toggleAura(player, target, targetMode, id, entry)
     return false
 end
 
@@ -363,7 +416,7 @@ function M.HandleCommand(player, command)
         return true
     end
     local subLower = sub:lower()
-    if subLower ~= "paura" and subLower ~= "pemote" then
+    if subLower ~= "paura" and subLower ~= "taura" and subLower ~= "pemote" then
         return true
     end
 
@@ -377,7 +430,10 @@ function M.HandleCommand(player, command)
     end
 
     if subLower == "paura" then
-        return handleAuraCommand(player, args or "")
+        return handleAuraCommand(player, args or "", false)
+    end
+    if subLower == "taura" then
+        return handleAuraCommand(player, args or "", true)
     end
     return handleEmoteCommand(player, args or "")
 end
