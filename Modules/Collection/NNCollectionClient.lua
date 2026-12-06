@@ -97,6 +97,40 @@ local function Trim(text)
     return text:match("^[ \t\r\n]*(.-)[ \t\r\n]*$")
 end
 
+-- Единая панель работы с ГОшками из аддона NobleNextGM. Она объявляет OpenForCollection только
+-- при включённом GM: тогда правку объекта ведёт она, а встроенная панель BuildEditor остаётся
+-- резервом для игроков без NobleNextGM.
+local function GobMoverBridge()
+    local bridge = _G.NobleNextGobMover
+    if type(bridge) ~= "table" or type(bridge.OpenForCollection) ~= "function" then
+        -- NobleNextGM is LoadOnDemand: load it before deciding to fall back to BuildEditor,
+        -- so clicking «Переместить» right after login opens Пульт маппера immediately.
+        if _G.C_AddOns and type(_G.C_AddOns.LoadAddOn) == "function" then
+            pcall(_G.C_AddOns.LoadAddOn, "NobleNextGM")
+        elseif type(_G.LoadAddOn) == "function" then
+            pcall(_G.LoadAddOn, "NobleNextGM")
+        end
+        bridge = _G.NobleNextGobMover
+    end
+    if type(bridge) == "table" and type(bridge.OpenForCollection) == "function" then
+        return bridge
+    end
+    return nil
+end
+
+-- Панель GobMover сейчас показывает объект, пришедший из коллекции.
+local function BridgeCollectionActive(bridge)
+    return bridge ~= nil and type(bridge.IsCollectionMode) == "function" and bridge.IsCollectionMode() == true
+end
+
+-- Ответ сервера в строку статуса единой панели: в этом режиме встроенная строка не видна.
+local function BridgeStatus(ok, message)
+    local bridge = GobMoverBridge()
+    if BridgeCollectionActive(bridge) and type(bridge.SetCollectionStatus) == "function" then
+        bridge.SetCollectionStatus(tostring(message), ok == false)
+    end
+end
+
 -- Строчные буквы для поиска без учёта регистра. string.lower не знает кириллицу в UTF-8, а при
 -- некоторых системных кодировках портит её байты. Поэтому латиница и кириллица переводятся
 -- вручную. В UTF-8 «А»-«П» это байты 208 144-159, «Р»-«Я» 208 160-175, «Ё» 208 129;
@@ -121,14 +155,19 @@ end
 -- label показывает ответ сервера: зелёным, если получилось, красным, если нет.
 -- ok == nil - это подсказка, а не ответ: она серая.
 local function SetStatus(label, ok, message)
-    label:SetText(tostring(message))
-    if ok == nil then
-        label:SetTextColor(0.8, 0.8, 0.8)
-    elseif ok then
-        label:SetTextColor(0.4, 1, 0.4)
-    else
-        label:SetTextColor(1, 0.35, 0.35)
+    -- label бывает nil: в режиме единой панели встроенное окно не собрано, ответ идёт в мост.
+    if label then
+        label:SetText(tostring(message))
+        if ok == nil then
+            label:SetTextColor(0.8, 0.8, 0.8)
+        elseif ok then
+            label:SetTextColor(0.4, 1, 0.4)
+        else
+            label:SetTextColor(1, 0.35, 0.35)
+        end
     end
+    -- Единая панель GobMover показывает собственный статус: дублируем ответ туда же.
+    BridgeStatus(ok, message)
 end
 
 local function IsOpen(window)
@@ -411,6 +450,19 @@ local function LayoutTiles()
     end
 end
 
+-- Подходит ли строка сундука под строку поиска. query уже в строчных буквах и без пробелов
+-- по краям. Ищется и по названию, и по entry: игрок может ввести номер объекта (180123) или его
+-- часть - например, скопировав ID со страницы сайта коллекции. Тогда плитка находится сразу.
+local function MatchesQuery(item, query)
+    if query == "" then
+        return true
+    end
+    if LowerText(tostring(item.name or "")):find(query, 1, true) then
+        return true
+    end
+    return tostring(item.entry or ""):find(query, 1, true) ~= nil
+end
+
 -- Обновляет окно по collectionState и строке поиска. resetScroll: список возвращается к началу.
 -- После ответа сервера список остаётся на месте, чтобы плитки не прыгали под рукой.
 local function RefreshCatalog(resetScroll)
@@ -432,7 +484,7 @@ local function RefreshCatalog(resetScroll)
         local item = items[index]
         if not onlyFavorites or item.favorite == true then
             favoritesPassed = favoritesPassed + 1
-            if query == "" or LowerText(tostring(item.name)):find(query, 1, true) then
+            if MatchesQuery(item, query) then
                 filteredItems[#filteredItems + 1] = item
             end
         end
@@ -611,22 +663,41 @@ local function BuildCatalog()
     local searchLabel = Lib.Widgets.CreateLabel(body, { text = "Поиск" })
     searchLabel:SetPoint("TOPLEFT", body, "TOPLEFT", 12, -15)
 
-    local search = Lib.Widgets.CreateEditBox(body, { width = 240, height = 22 })
+    -- clearable: у поля появляется кнопка «x», ею найденное сбрасывается одним нажатием.
+    local search = Lib.Widgets.CreateEditBox(body, { width = 240, height = 22, clearable = true })
     search:SetPoint("LEFT", searchLabel, "RIGHT", 8, 0)
-    search:SetTextInsets(6, 6, 0, 0)
-    search:SetScript("OnTextChanged", function()
+    -- Справа оставляем место под кнопку «x», иначе текст уезжает под неё. Старый виджет
+    -- NobleNextLib кнопку очистки не рисует: тогда отступ остаётся прежним.
+    search:SetTextInsets(6, search.ClearButton and 26 or 6, 0, 0)
+
+    -- Подсказка внутри пустого поля: сам CreateEditBox placeholder не ставит. Это отдельная
+    -- надпись, а не текст поля, поэтому поиск по ней не срабатывает.
+    local searchHint = search:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+    searchHint:SetPoint("LEFT", search, "LEFT", 8, 0)
+    searchHint:SetText("Поиск по названию или ID...")
+    search:SetScript("OnTextChanged", function(self)
+        searchHint:SetShown((self:GetText() or "") == "")
         -- Поле может сообщить об изменении ещё до того, как окно собрано целиком.
         if catalog then
             RefreshCatalog(true)
         end
     end)
+    -- Подсказка у поля: она объясняет, что искать можно и по ID.
+    if Lib.Widgets.SetTooltip then
+        Lib.Widgets.SetTooltip(search, "Поиск по коллекции", "Название объекта или его ID, например 180123.", "ANCHOR_TOP")
+    end
 
-    -- Флажок работает вместе с поиском. Он помнит себя, пока жив интерфейс: закрытое и снова
-    -- открытое окно его сохраняет, перезагрузка интерфейса сбрасывает.
+    -- Флажок работает вместе с поиском и помнит себя между сеансами: значение лежит в
+    -- _G.NobleNextDB (SavedVariables аддона NobleNext). Чужой или старый сохранённый файл без
+    -- этого поля считается выключенным флажком.
     local favorites = CreateFrame("CheckButton", nil, body, "UICheckButtonTemplate")
     favorites:SetSize(24, 24)
     favorites:SetPoint("LEFT", search, "RIGHT", 12, 0)
-    favorites:SetScript("OnClick", function()
+    favorites:SetChecked(_G.NobleNextDB and _G.NobleNextDB.collectionFavoritesOnly == true)
+    favorites:SetScript("OnClick", function(self)
+        local checked = self:GetChecked() == true
+        _G.NobleNextDB = _G.NobleNextDB or {}
+        _G.NobleNextDB.collectionFavoritesOnly = checked
         RefreshCatalog(true)
     end)
     local favoritesLabel = Lib.Widgets.CreateLabel(favorites, { text = "Только избранное" })
@@ -710,7 +781,8 @@ end
 local function SendScale(value)
     -- Условие записано через «не (в пределах)», чтобы NaN тоже не прошёл.
     if not (value and value >= SCALE_MIN and value <= SCALE_MAX) then
-        SetStatus(editor.status, false, "Размер - число от " .. SCALE_MIN .. " до " .. SCALE_MAX .. ".")
+        -- В режиме единой панели GobMover встроенная панель не собрана: editor == nil.
+        SetStatus(editor and editor.status, false, "Размер - число от " .. SCALE_MIN .. " до " .. SCALE_MAX .. ".")
         return
     end
     Send("editor", "Scale", value)
@@ -721,6 +793,32 @@ local function ScaleBy(factor)
     local scale = (tonumber(selectedObject and selectedObject.scale) or 1) * factor
     scale = math.floor(scale * 100 + 0.5) / 100
     SendScale(math.min(SCALE_MAX, math.max(SCALE_MIN, scale)))
+end
+
+-- Описание объекта для единой панели GobMover: те же действия и те же запросы серверу, что у
+-- встроенной панели BuildEditor. Кнопки панели зовут эти обработчики вместо своих.
+local function BuildCollectionSpec(selected)
+    selected = type(selected) == "table" and selected or {}
+    return {
+        name = EscapeBars(tostring(selected.name or "")),
+        scale = tonumber(selected.scale) or 1,
+        yaw = tonumber(selected.yaw) or 0,
+        pitch = tonumber(selected.pitch) or 0,
+        roll = tonumber(selected.roll) or 0,
+        onNudge = function(dir, step) Send("editor", "Nudge", dir, step) end,
+        onRotate = function(dYaw, dPitch, dRoll) Send("editor", "Rotate", dYaw, dPitch, dRoll) end,
+        onResetRotation = function() Send("editor", "ResetRotation") end,
+        onScale = function(value) SendScale(value) end,
+        onPickUp = function() ConfirmPickUp(selectedObject and selectedObject.name) end,
+        onPrepareMove = function()
+            Send("editor", "PrepareMove")
+            local bridge = GobMoverBridge()
+            if bridge and type(bridge.SetCollectionStatus) == "function" then
+                bridge.SetCollectionStatus("Кликните по земле, куда переставить объект. Отмена - Escape.", false)
+            end
+        end,
+        onShowModel = function() AIO.Handle(HANDLER_NAME, "ShowModel") end,
+    }
 end
 
 -- Ряд кнопок-переключателей с подписью: одна из них нажата. Возвращает функцию, которая отдаёт
@@ -869,7 +967,14 @@ local function BuildEditor()
     local done = Lib.Widgets.CreateButton(body, {
         text = "Готово",
         width = 100,
-        onClick = function() SetWindowShown(editor, false) end,
+        onClick = function()
+            SetWindowShown(editor, false)
+            -- Режим единой панели мог остаться с прошлого показа: закрытие панели правки его завершает.
+            local bridge = GobMoverBridge()
+            if BridgeCollectionActive(bridge) and type(bridge.ClearCollectionTarget) == "function" then
+                bridge.ClearCollectionTarget()
+            end
+        end,
     })
     done:SetPoint("BOTTOM", body, "BOTTOM", 0, 10)
 
@@ -877,7 +982,23 @@ local function BuildEditor()
 end
 
 -- Показывает объект в панели правки и открывает её, если она закрыта.
+-- Если GM включён, правку ведёт единая панель GobMover, а встроенная панель - запасной вариант.
 local function ShowEditor(selected)
+    local bridge = GobMoverBridge()
+    if bridge then
+        -- false панель возвращает сама, когда открыться нельзя (бой): встроенная панель тут
+        -- не запасной вариант, а второй способ с той же защищённой кнопкой, и он тоже недоступен.
+        if bridge.OpenForCollection(BuildCollectionSpec(selected)) then
+            selectedObject = selected
+            -- Встроенную панель мог открыть прошлый режим без GM: она больше не нужна.
+            if IsOpen(editor) then
+                SetWindowShown(editor, false)
+            end
+            return
+        end
+        return
+    end
+
     local problem
     if not editor then
         -- Собирать окно с защищённой кнопкой в бою нельзя.
@@ -953,13 +1074,26 @@ function Handlers.Result(player, ok, message, state, selected)
     end
 
     if type(selected) == "table" then
-        if ok or IsOpen(editor) then
+        -- Панель единого режима уже открыта: обновляем её цель, не открывая заново.
+        local bridge = GobMoverBridge()
+        local updated = false
+        if BridgeCollectionActive(bridge) and type(bridge.UpdateCollectionTarget) == "function" then
+            selectedObject = selected
+            bridge.UpdateCollectionTarget(BuildCollectionSpec(selected))
+            updated = true
+        end
+        if not updated and (ok or IsOpen(editor)) then
             ShowEditor(selected)
         end
     else
         selectedObject = nil
         if IsOpen(editor) then
             SetWindowShown(editor, false)
+        end
+        -- Правка из единой панели закончена: её цель и режим убираем.
+        local bridge = GobMoverBridge()
+        if BridgeCollectionActive(bridge) and type(bridge.ClearCollectionTarget) == "function" then
+            bridge.ClearCollectionTarget()
         end
     end
 
@@ -980,6 +1114,9 @@ function Handlers.Result(player, ok, message, state, selected)
         SetStatus(first.status, ok, message)
     elseif IsOpen(second) then
         SetStatus(second.status, ok, message)
+    elseif BridgeCollectionActive(GobMoverBridge()) then
+        -- Встроенных окон нет: ответ показывает строка статуса единой панели.
+        BridgeStatus(ok, message)
     else
         Say(message)
     end
@@ -989,9 +1126,17 @@ end
 -- Без selected панель закрывается.
 function Handlers.Editor(player, selected)
     if type(selected) == "table" then
+        -- Always go through ShowEditor so a closed Пульт маппера (closed via X)
+        -- is reliably reopened when the player clicks «Переместить» again.
         ShowEditor(selected)
-    elseif IsOpen(editor) then
-        SetWindowShown(editor, false)
+    else
+        if IsOpen(editor) then
+            SetWindowShown(editor, false)
+        end
+        local bridge = GobMoverBridge()
+        if BridgeCollectionActive(bridge) and type(bridge.ClearCollectionTarget) == "function" then
+            bridge.ClearCollectionTarget()
+        end
     end
 end
 
