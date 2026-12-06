@@ -49,6 +49,7 @@ local MODULES = {
     "Modules.Housing.NNHousingInit",
     "Modules.AutoMount.NNAutoMountInit",
     "Modules.AurasEmotes.NNAuraEmoteInit",
+    "Modules.PermanentAppearance.NNPermanentAppearanceInit",
     "Modules.WorldSettings.NNWorldSettingsInit",
     "Modules.WorldSettings.NNWorldSettingsClient",
     "Modules.Collection.NNCollectionInit",
