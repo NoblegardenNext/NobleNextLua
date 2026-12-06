@@ -47,7 +47,11 @@ local function loadAppearance(_, player)
         CharDBQueryAsync(sql, function(row)
             if row then
                 local scale, morph = row:GetDouble(0), row:GetUInt32(1)
-                ApplyRpsPermanentAppearance(guid, scale ~= 1 and scale or nil, morph ~= 0 and morph or nil)
+                local scaleArg = (scale and scale > 0 and scale ~= 1) and scale or nil
+                local morphArg = (morph and morph > 0) and morph or nil
+                if scaleArg or morphArg then
+                    ApplyRpsPermanentAppearance(guid, scaleArg, morphArg)
+                end
             end
             done()
         end)
@@ -74,7 +78,7 @@ function Appearance.OnCoreCommand(player, input, targetGuid, targetName)
                 :format(limits.min, limits.max))
             return
         end
-        column, literal = "perm_scale", raw
+        column, literal = "perm_scale", tostring(value)
     else
         value = raw:match("^%d+$") and tonumber(raw) or nil
         if not value or value > MAX_DISPLAY_ID or (value ~= 0 and not IsRpsMorphDisplay(value)) then
