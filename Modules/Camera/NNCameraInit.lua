@@ -69,7 +69,6 @@
 -- DetachPrevious -> AddAura, а не «поверх» старой.
 --
 -- Поток: WORLD (GetStateMapId() == -1). Player events:
---   42 ON_COMMAND — (event, player, command); player == nil для консоли
 --   4  ON_LOGOUT  — снятие камеры и очистка кэшей
 --
 -- Подкоманды:
@@ -102,7 +101,7 @@
 --     ENTRY, x, y, z, o, TEMPSUMMON_MANUAL_DESPAWN, 0) (WorldObjectMethods.h:685)
 --     и вешает ауры уже на него. Якорь хранится в groupAnchors[guid группы] и
 --     деспавнится при off/переключении/когда наблюдателей не осталось.
---   * Права: лидер группы, помощник (рейд) или ГМ (Player:GetGMRank() > 0);
+--   * Права: лидер группы, помощник рейда или отдельное разрешение RBAC;
 --     обязательное условие — игрок вообще в группе (Player:GetGroup()).
 --   * streamcam транслирует группе ту цель, которую вызывающий уже
 --     смотрит через `.rps camera` (activeCameras[playerKey(player)]), ничего не
@@ -115,7 +114,7 @@
 --     NobleNext.AIO.Handle(member, "NNActionCam", "SmoothFocus", true), при
 --     остановке/личном off — SmoothFocus(false). Все вызовы под pcall, без AIO
 --     просто пропускаются.
---   * `.rps group <любое другое>` модуль НЕ перехватывает (HandleCommand -> true).
+--   * `.rps group <любое другое>` модуль НЕ перехватывает (OnCoreCommand -> true).
 --
 -- Подкоманды группы:
 --   .rps group targetcam [<Имя>|off|status|help]
@@ -138,7 +137,6 @@ end
 _G.NN_MOD_CAMERA_BOOTSTRAPPED = true
 
 local PLAYER_EVENT_ON_LOGOUT  = 4
-local PLAYER_EVENT_ON_COMMAND = 42
 
 -- Тип ауры, которую обрабатывает HandleBindSight (SpellAuraDefines.h:88).
 local SPELL_AURA_BIND_SIGHT = 1
@@ -179,7 +177,7 @@ local GROUP_ERROR_PREFIX = "|cffff4444[Камера группы]|r "
 -- сначала «в группе ли вообще», только потом лидер/помощник/ГМ.
 local GROUP_NOT_IN_GROUP = "|cffff4444[Камера]|r Вы не находитесь в группе или рейде."
 local GROUP_NO_PERMISSION =
-    "|cffff4444[Камера]|r Команда доступна лидеру группы, помощнику рейда или ГМ."
+    "|cffff4444[Камера]|r Команда доступна лидеру группы, помощнику рейда или участнику с отдельным разрешением."
 
 -- [tostring(player:GetGUIDLow())] = {
 --     targetGuid = ObjectGuid,
@@ -207,7 +205,6 @@ local M = {
     THROTTLE_MS           = THROTTLE_MS,
     WORLD_TRIGGER_ENTRY       = WORLD_TRIGGER_ENTRY,
     TEMPSUMMON_MANUAL_DESPAWN = TEMPSUMMON_MANUAL_DESPAWN,
-    PLAYER_EVENT_ON_COMMAND = PLAYER_EVENT_ON_COMMAND,
     PLAYER_EVENT_ON_LOGOUT  = PLAYER_EVENT_ON_LOGOUT,
     activeCameras         = activeCameras,
     groupAnchors          = groupAnchors,
@@ -680,11 +677,9 @@ local function groupAnchorKey(group)
     return "group:unknown"
 end
 
--- Доступ: ГМ (Player:GetGMRank > 0) ЛИБО лидер ЛИБО помощник рейда.
 -- Group:IsLeader/IsAssistant принимают ObjectGuid (GroupMethods.h:21,91).
-local function isGroupCommandAllowed(player, group)
-    local gmRank = callMethod(player, "GetGMRank")
-    if type(gmRank) == "number" and gmRank > 0 then
+local function isGroupCommandAllowed(player, group, canOverrideGroupRole)
+    if canOverrideGroupRole == true then
         return true
     end
 
@@ -693,21 +688,19 @@ local function isGroupCommandAllowed(player, group)
 
     local isLeader = callMethod(group, "IsLeader", guid)
     if isLeader == true then return true end
-    local isAssistant = callMethod(group, "IsAssistant", guid)
-    if isAssistant == true then return true end
-
-    return false
+    -- Converting a raid to a party can leave the assistant flag on its members.
+    return callMethod(group, "IsRaidGroup") == true and callMethod(group, "IsAssistant", guid) == true
 end
 
 -- Возвращает группу, если игрок в группе и имеет право на групповые команды;
 -- иначе уведомляет и возвращает nil.
-local function requireGroupPermission(player)
+local function requireGroupPermission(player, canOverrideGroupRole)
     local group = groupOf(player)
     if group == nil then
         notify(player, GROUP_NOT_IN_GROUP)
         return nil
     end
-    if not isGroupCommandAllowed(player, group) then
+    if not isGroupCommandAllowed(player, group, canOverrideGroupRole) then
         notify(player, GROUP_NO_PERMISSION)
         return nil
     end
@@ -1125,8 +1118,8 @@ local function handleGroupStreamCam(player, group, args)
     return false
 end
 
-local function handleGroupCommand(player, action, args)
-    local group = requireGroupPermission(player)
+local function handleGroupCommand(player, action, args, canOverrideGroupRole)
+    local group = requireGroupPermission(player, canOverrideGroupRole)
     if group == nil then
         return false
     end
@@ -1253,14 +1246,14 @@ local function isThrottled(player)
 end
 
 -- ---------------------------------------------------------------------------
--- Публичный API (экспортируется для тестов)
+-- Вход из ядра после проверки RBAC
 -- ---------------------------------------------------------------------------
-function M.HandleCommand(player, command)
+function M.OnCoreCommand(player, command, canOverrideGroupRole)
     if type(command) ~= "string" then
         return true
     end
 
-    -- ChatCommand отдаёт строку уже без ведущей '.', но принимаем и с точкой.
+    -- Ядро передаёт каноническое имя команды и аргументы после проверки RBAC.
     local normalized = trim(command)
     if normalized:sub(1, 1) == "." then
         normalized = trim(normalized:gsub("^%.+", ""))
@@ -1297,7 +1290,7 @@ function M.HandleCommand(player, command)
         end
         -- Групповые команды не троттлятся: один вызов намеренно вешает ауры
         -- многим участникам, а серия команд подряд должна срабатывать.
-        return handleGroupCommand(player, actionLower, rest or "")
+        return handleGroupCommand(player, actionLower, rest or "", canOverrideGroupRole)
     end
 
     if subLower ~= "camera" then
@@ -1358,10 +1351,6 @@ end
 -- ---------------------------------------------------------------------------
 -- Player events
 -- ---------------------------------------------------------------------------
-local function OnPlayerCommand(_, player, command)
-    return M.HandleCommand(player, command)
-end
-
 local function OnPlayerLogout(_, player)
     if not player then return end
 
@@ -1406,7 +1395,6 @@ local function OnPlayerLogout(_, player)
     end
 end
 
-M.OnPlayerCommand = OnPlayerCommand
 M.OnPlayerLogout = OnPlayerLogout
 
 -- ---------------------------------------------------------------------------
@@ -1423,8 +1411,8 @@ local function currentStateMapId()
 end
 
 if currentStateMapId() == -1 then
+    NobleNext.Camera = M
     if type(RegisterPlayerEvent) == "function" then
-        RegisterPlayerEvent(PLAYER_EVENT_ON_COMMAND, OnPlayerCommand)
         RegisterPlayerEvent(PLAYER_EVENT_ON_LOGOUT, OnPlayerLogout)
         if type(NobleNext.RegisterModule) == "function" then
             NobleNext.RegisterModule("Camera", {
@@ -1439,11 +1427,10 @@ if currentStateMapId() == -1 then
                 parts[index] = tostring(BIND_SIGHT_SPELLS[index])
             end
             NobleNext.Log("Camera", string.format(
-                "ON_COMMAND (%d) / ON_LOGOUT (%d) registered in WORLD state; "
+                "RBAC commands ready; ON_LOGOUT (%d) registered in WORLD state; "
                     .. "bind sight spells [%s] applied via Unit:AddAura (view only); "
                     .. ".rps group targetcam/selfcam/streamcam/stopcam enabled "
                     .. "(ActionCam-gated, anchor entry %d, TempSummonType %d).",
-                PLAYER_EVENT_ON_COMMAND,
                 PLAYER_EVENT_ON_LOGOUT,
                 table.concat(parts, ", "),
                 WORLD_TRIGGER_ENTRY,

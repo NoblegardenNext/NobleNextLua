@@ -7,7 +7,6 @@
 --     Modules/Camera/NNActionCamClient.lua  (AIO "NNActionCam" / "Apply")
 --
 -- Поток: WORLD (GetStateMapId() == -1). Player events:
---   42 ON_COMMAND — (event, player, command); player == nil для консоли
 --   4  ON_LOGOUT  — сброс троттлинга и запомненного режима
 --
 -- Команда доступна ВСЕМ игрокам (не только GM/DM).
@@ -27,7 +26,6 @@ end
 _G.NN_MOD_ACTIONCAM_BOOTSTRAPPED = true
 
 local PLAYER_EVENT_ON_LOGOUT  = 4
-local PLAYER_EVENT_ON_COMMAND = 42
 
 local THROTTLE_MS = 300
 
@@ -331,9 +329,9 @@ local function handleActionCamCommand(player, args)
 end
 
 -- ---------------------------------------------------------------------------
--- Единый обработчик (экспортируется для юнит-тестов)
+-- Вход из ядра после проверки RBAC
 -- ---------------------------------------------------------------------------
-function M.HandleCommand(player, command)
+function M.OnCoreCommand(player, command)
     if type(command) ~= "string" then
         return true
     end
@@ -342,7 +340,7 @@ function M.HandleCommand(player, command)
     if normalized == "" then
         return true
     end
-    -- ChatCommand отдаёт строку уже без ведущей '.', но принимаем и с точкой.
+    -- Ядро передаёт каноническое имя команды и аргументы после проверки RBAC.
     if normalized:sub(1, 1) == "." then
         normalized = trim(normalized:gsub("^%.+", ""))
     end
@@ -381,10 +379,6 @@ end
 -- ---------------------------------------------------------------------------
 -- Player events
 -- ---------------------------------------------------------------------------
-local function OnPlayerCommand(_, player, command)
-    return M.HandleCommand(player, command)
-end
-
 local function OnPlayerLogout(_, player)
     if not player then return end
     local key = playerKey(player)
@@ -392,7 +386,6 @@ local function OnPlayerLogout(_, player)
     playerMode[key] = nil
 end
 
-M.OnPlayerCommand = OnPlayerCommand
 M.OnPlayerLogout = OnPlayerLogout
 
 -- ---------------------------------------------------------------------------
@@ -409,8 +402,10 @@ local function currentStateMapId()
 end
 
 if currentStateMapId() == -1 then
+    -- Camera reads ActionCam state through this API without requiring this module.
+    NobleNext.ActionCam = M
+    _G.NN_ACTIONCAM_API = M
     if type(RegisterPlayerEvent) == "function" then
-        RegisterPlayerEvent(PLAYER_EVENT_ON_COMMAND, OnPlayerCommand)
         RegisterPlayerEvent(PLAYER_EVENT_ON_LOGOUT, OnPlayerLogout)
         if type(NobleNext.RegisterModule) == "function" then
             NobleNext.RegisterModule("ActionCam", {
@@ -419,8 +414,7 @@ if currentStateMapId() == -1 then
             })
         end
         logInfo(string.format(
-            "ON_COMMAND (%d) / ON_LOGOUT (%d) registered in WORLD state; .rps actioncam ready.",
-            PLAYER_EVENT_ON_COMMAND,
+            "ON_LOGOUT (%d) registered in WORLD state; .rps actioncam uses core RBAC.",
             PLAYER_EVENT_ON_LOGOUT
         ))
     else
@@ -464,15 +458,5 @@ if AIO and type(AIO.AddHandlers) == "function" then
 else
     logError("AIO.AddHandlers unavailable; ActionCam state reporting disabled")
 end
-
--- ---------------------------------------------------------------------------
--- Публичный API состояния (без циклического require)
--- ---------------------------------------------------------------------------
--- NNCameraInit.lua фильтрует групповые камеры (targetcam/selfcam/streamcam)
--- через NobleNext.ActionCam.IsEnabled(member). Регистрация здесь, а не через
--- require(): Modules.Camera.NNCameraInit <-> Modules.Camera.NNActionCamInit
--- иначе образовали бы цикл (00_NobleNext.lua грузит ActionCam раньше Camera).
-NobleNext.ActionCam = M
-_G.NN_ACTIONCAM_API = M
 
 return M

@@ -8,7 +8,6 @@
 -- Игроку НИКОГДА не показывается spellId — только ID каталога и имя.
 --
 -- Поток: WORLD (GetStateMapId() == -1). Player events:
---   42 ON_COMMAND — (event, player, command); player == nil для консоли
 --   4  ON_LOGOUT  — очистка кэша троттлинга
 -----------------------------------------------------------------------------------
 
@@ -26,7 +25,6 @@ end
 _G.NN_MOD_AURAS_EMOTES_BOOTSTRAPPED = true
 
 local PLAYER_EVENT_ON_LOGOUT  = 4
-local PLAYER_EVENT_ON_COMMAND = 42
 
 local THROTTLE_MS = 300
 
@@ -390,14 +388,14 @@ local function handleEmoteCommand(player, args)
 end
 
 -- ---------------------------------------------------------------------------
--- Единый обработчик (экспортируется для юнит-тестов)
+-- Вход из ядра после проверки RBAC
 -- ---------------------------------------------------------------------------
-function M.HandleCommand(player, command)
+function M.OnCoreCommand(player, command)
     if type(command) ~= "string" then
         return true
     end
 
-    -- ChatCommand отдаёт строку уже без ведущей '.', но принимаем и с точкой.
+    -- Ядро передаёт каноническое имя команды и аргументы после проверки RBAC.
     local normalized = trim(command)
     if normalized:sub(1, 1) == "." then
         normalized = trim(normalized:gsub("^%.+", ""))
@@ -447,16 +445,11 @@ end
 -- ---------------------------------------------------------------------------
 -- Player events
 -- ---------------------------------------------------------------------------
-local function OnPlayerCommand(_, player, command)
-    return M.HandleCommand(player, command)
-end
-
 local function OnPlayerLogout(_, player)
     if not player then return end
     lastCommandAt[playerKey(player)] = nil
 end
 
-M.OnPlayerCommand = OnPlayerCommand
 M.OnPlayerLogout = OnPlayerLogout
 
 -- ---------------------------------------------------------------------------
@@ -473,8 +466,8 @@ local function currentStateMapId()
 end
 
 if currentStateMapId() == -1 then
+    NobleNext.AurasEmotes = M
     if type(RegisterPlayerEvent) == "function" then
-        RegisterPlayerEvent(PLAYER_EVENT_ON_COMMAND, OnPlayerCommand)
         RegisterPlayerEvent(PLAYER_EVENT_ON_LOGOUT, OnPlayerLogout)
         if type(NobleNext.RegisterModule) == "function" then
             NobleNext.RegisterModule("AurasEmotes", {
@@ -484,8 +477,7 @@ if currentStateMapId() == -1 then
             })
         end
         logInfo(string.format(
-            "ON_COMMAND (%d) / ON_LOGOUT (%d) registered in WORLD state; %d auras, %d emotes from whitelist.",
-            PLAYER_EVENT_ON_COMMAND,
+            "RBAC commands ready; ON_LOGOUT (%d) registered in WORLD state; %d auras, %d emotes from whitelist.",
             PLAYER_EVENT_ON_LOGOUT,
             countKeys(AURAS),
             countKeys(EMOTES)

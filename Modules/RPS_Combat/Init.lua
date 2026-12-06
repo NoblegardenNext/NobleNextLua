@@ -14,6 +14,13 @@ local AIO, prefix = N.AIO, C.AIO_PREFIX
 local function Id(player) return C.IdString(player:GetGUIDLow()) end
 local function Actor(p) return p.isPlayer and "p:"..p.guid or "n:"..p.runtimeKey end
 local function Player(guid) return GetPlayerByGUID(guid) end
+-- Reading a unit needs only group membership at any distance, LOS or map; editing keeps
+-- the strict RpsTargetContext(player, unit, true) grant, so canEdit is never widened here.
+local function CanReadUnit(player, unit)
+    if not player or not unit then return false end
+    if M.SameGroup(player, unit) then return true end
+    return type(RpsTargetContext) == "function" and RpsTargetContext(player, unit, false) == true
+end
 local function Error(player, code, requestId)
     if type(requestId)~="string" or #requestId>80 then requestId=nil end
     if player then AIO.Handle(player,prefix,"Error",{code=code,requestId=requestId,reason=code=="system_unavailable" and R.unavailableReason or nil}) end
@@ -59,6 +66,18 @@ local function BuildUnitLookup(player)
         local key=NormalizeWireGuid(plr:GetGUID())
         if key then lookup.players[key]=plr end
     end
+    -- GetPlayersInWorld() is the world-wide online roster, but a missing or partial build
+    -- must not hide the player's own group: its members stay resolvable for reads.
+    local group=player and player.GetGroup and player:GetGroup()
+    if group and type(group.GetMembers)=="function" then
+        local okM,members=pcall(group.GetMembers,group)
+        if okM and type(members)=="table" then
+            for _,member in ipairs(members) do
+                local key=member and member.GetGUID and NormalizeWireGuid(member:GetGUID())
+                if key then lookup.players[key]=member end
+            end
+        end
+    end
     if player.GetCreaturesInRange then
         for _,cre in ipairs(player:GetCreaturesInRange(100) or {}) do
             local key=NormalizeWireGuid(cre:GetGUID())
@@ -75,22 +94,22 @@ local function ResolveUnitForPlayerByGuid(player, guidStr, lookup)
     local wanted=NormalizeWireGuid(guidStr)
     if not wanted then
         local low=guidStr:match("^%d+$") and ExtractLowGuid(guidStr)
-        if low and sel and C.IdString(sel:GetGUIDLow())==low and RpsTargetContext(player,sel,false) then return sel end
+        if low and sel and C.IdString(sel:GetGUIDLow())==low and CanReadUnit(player,sel) then return sel end
         return nil
     end
     if NormalizeWireGuid(player:GetGUID())==wanted then return player end
     if lookup then
         local unit=lookup.players[wanted] or lookup.creatures[wanted]
-        if unit and RpsTargetContext(player,unit,false) then return unit end
+        if unit and CanReadUnit(player,unit) then return unit end
     end
-    if sel and NormalizeWireGuid(sel:GetGUID())==wanted and RpsTargetContext(player,sel,false) then return sel end
+    if sel and NormalizeWireGuid(sel:GetGUID())==wanted and CanReadUnit(player,sel) then return sel end
     if lookup then return nil end
     for _,plr in ipairs(GetPlayersInWorld and GetPlayersInWorld() or {}) do
-        if NormalizeWireGuid(plr:GetGUID())==wanted and RpsTargetContext(player,plr,false) then return plr end
+        if NormalizeWireGuid(plr:GetGUID())==wanted and CanReadUnit(player,plr) then return plr end
     end
     if player.GetCreaturesInRange then
         for _,cre in ipairs(player:GetCreaturesInRange(100) or {}) do
-            if NormalizeWireGuid(cre:GetGUID())==wanted and RpsTargetContext(player,cre,false) then return cre end
+            if NormalizeWireGuid(cre:GetGUID())==wanted and CanReadUnit(player,cre) then return cre end
         end
     end
     return nil
@@ -119,7 +138,13 @@ function R.SyncPlayerState(player)
 end
 function R.SyncTargetState(player, targetUnit)
     local unit = targetUnit or Target(player)
-    if unit and not RpsTargetContext(player,unit,false) then unit=nil end
+    -- A selected group member stays readable at any distance: Target() is the strict
+    -- action-target filter, so re-check the selection with the read grant here.
+    if not unit then
+        local selection = player.GetSelection and player:GetSelection()
+        if selection and CanReadUnit(player, selection) then unit = selection end
+    end
+    if unit and not CanReadUnit(player,unit) then unit=nil end
     if not unit then
         AIO.Handle(player,prefix,"SyncTarget",{inSystem=false})
         return
@@ -216,6 +241,9 @@ end
 local function Refresh(player)
     R.IssueSpells(player)
     R.SyncPlayerState(player); R.SyncTargetState(player); NotifyPending(player)
+    -- A (re)synced profile is also published to the group and to the local scene: the
+    -- player's fresh ОЗ/ОЭ/stat snapshot must reach group/raid members at any distance.
+    M.BroadcastUnitUpdate(player, AIO)
 end
 local function Guard(player,requestId)
     if not R.ready then Error(player,"system_unavailable",requestId); return false end

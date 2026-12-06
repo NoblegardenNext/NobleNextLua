@@ -239,22 +239,62 @@ function M.BuildUnitSyncPayload(unit, canEdit)
     }
 end
 
+-- Group and raid membership is the one read grant that ignores distance, line of sight
+-- and the map. Eluna 12.1.5 hands out ObjectGuid as userdata and two handles for one
+-- group need not be the same Lua object, so the GUID is compared by its text form.
+-- Anything that is not a Player (no GetGroup) and every group-less player is "not group".
+function M.SameGroup(playerA, playerB)
+    if not playerA or not playerB then return false end
+    if type(playerA.GetGroup) ~= "function" or type(playerB.GetGroup) ~= "function" then return false end
+    local okA, groupA = pcall(playerA.GetGroup, playerA)
+    local okB, groupB = pcall(playerB.GetGroup, playerB)
+    if not okA or not okB or groupA == nil or groupB == nil then return false end
+    local getGuidA, getGuidB = groupA.GetGUID, groupB.GetGUID
+    if type(getGuidA) == "function" and type(getGuidB) == "function" then
+        local readA, guidA = pcall(getGuidA, groupA)
+        local readB, guidB = pcall(getGuidB, groupB)
+        if readA and readB and guidA ~= nil and guidB ~= nil then
+            return tostring(guidA) == tostring(guidB)
+        end
+    end
+    -- A stub without GetGUID still identifies one group by its handle.
+    return groupA == groupB
+end
+
 function M.BroadcastUnitUpdate(unit, aio)
     aio = aio or _G.AIO
     if not unit or not aio or not aio.Handle then return end
 
-    local recipients = (unit.GetPlayersInRange and unit:GetPlayersInRange(60))
+    -- In-range players cover local scene turns; group and raid members must receive
+    -- ОЗ/ОЭ/stat updates at any distance, behind a wall and across maps, so they are
+    -- added explicitly instead of relying on GetPlayersInRange(60) alone.
+    local inRange = (unit.GetPlayersInRange and unit:GetPlayersInRange(60))
         or (_G.GetPlayersInWorld and _G.GetPlayersInWorld()) or {}
+    local recipients = {}
+    for _, plr in ipairs(inRange) do recipients[#recipients + 1] = plr end
+
     local selfPlayer = unit.ToPlayer and unit:ToPlayer() or nil
     if selfPlayer then
         recipients[#recipients + 1] = selfPlayer
+        local group = selfPlayer.GetGroup and selfPlayer:GetGroup()
+        if group and type(group.GetMembers) == "function" then
+            local okM, members = pcall(group.GetMembers, group)
+            if okM and type(members) == "table" then
+                for _, member in ipairs(members) do
+                    if member then recipients[#recipients + 1] = member end
+                end
+            end
+        end
     end
 
     local seen = {}
     for _, plr in ipairs(recipients) do
         local low = plr and plr.GetGUIDLow and tostring(plr:GetGUIDLow())
         if low and not seen[low] then
-            if not _G.RpsTargetContext or plr == selfPlayer or _G.RpsTargetContext(plr, unit, false) then
+            -- Reading is open to the group at any distance; editing is never widened:
+            -- canEdit below still asks the strict RpsTargetContext edit grant.
+            if not _G.RpsTargetContext or plr == selfPlayer or M.SameGroup(plr, selfPlayer)
+                or _G.RpsTargetContext(plr, unit, false) then
                 seen[low] = true
                 local canEdit = _G.RpsTargetContext and _G.RpsTargetContext(plr, unit, true) or false
                 local payload = M.BuildUnitSyncPayload(unit, canEdit)

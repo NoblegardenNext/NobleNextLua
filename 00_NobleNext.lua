@@ -58,6 +58,7 @@ local MODULES = {
     "Modules.Camera.NNCameraInit",
     "Modules.Countdown.NNCountdownClient",
     "Modules.Countdown.NNCountdownInit",
+    "Modules.Chat.NNChatInit",
 }
 
 _G.NN_BOOTSTRAP_ACTIVE = true
