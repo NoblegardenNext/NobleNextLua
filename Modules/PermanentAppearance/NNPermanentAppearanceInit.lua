@@ -21,6 +21,10 @@ for slot = 1, 3 do
 end
 local slotSelect = "SELECT " .. table.concat(slotColumns, ", ")
     .. " FROM characters c LEFT JOIN rps_character_appearance a ON a.guid = c.guid WHERE c.guid = "
+-- Состояние окна «Облики»: постоянная внешность и все три слота одним запросом.
+local stateSelect = "SELECT COALESCE(a.perm_scale, 1), COALESCE(a.perm_morph, 0), "
+    .. table.concat(slotColumns, ", ")
+    .. " FROM characters c LEFT JOIN rps_character_appearance a ON a.guid = c.guid WHERE c.guid = "
 local effects, waitingForEffects = nil, {}
 local pending = {}
 
@@ -91,6 +95,82 @@ local function loadAppearance(_, player)
     end
 end
 
+--[[ Синхронизация окна «Облики» (клиент NN_Appearance).
+
+    Окно только читает: состояние запрашивается методом RequestState и приходит ответом
+    SyncState. Без AIO (старый клиент, тесты, загрузка без клиентских модулей) хелпер молча
+    ничего не делает, поэтому на существующее поведение команд он не влияет. ]]
+
+-- Список эффектов превращения в виде массива: [ { id = 1, name = "Дым" }, ... ].
+local function collectEffects()
+    local list = {}
+    if not effects then return list end
+    local ids = {}
+    for id in pairs(effects) do ids[#ids + 1] = id end
+    table.sort(ids)
+    for _, id in ipairs(ids) do
+        list[#list + 1] = { id = id, name = effects[id].name }
+    end
+    return list
+end
+
+-- Сколько у персонажа GM-ранг: окно показывает служебные пределы только персоналу.
+local function playerIsStaff(current)
+    if type(current.GetGMRank) ~= "function" then return false end
+    local called, rank = pcall(current.GetGMRank, current)
+    return called and type(rank) == "number" and rank > 0 or false
+end
+
+local function buildState(current, guid, row)
+    local slots = {}
+    for slot = 1, 3 do
+        local offset = 2 + (slot - 1) * 3
+        slots[slot] = {
+            morph = row and row:GetUInt32(offset) or 0,
+            size = row and row:GetDouble(offset + 1) or 0,
+            effect = row and row:GetUInt32(offset + 2) or 0,
+        }
+    end
+
+    local activeSlot = 0
+    if slotsSupported and type(GetRpsActiveAppearanceSlot) == "function" then
+        activeSlot = GetRpsActiveAppearanceSlot(guid) or 0
+    end
+
+    return {
+        enabled = ready == true,
+        slotsSupported = slotsSupported == true and effects ~= nil,
+        permScale = row and row:GetDouble(0) or 1,
+        permMorph = row and row:GetUInt32(1) or 0,
+        activeSlot = activeSlot,
+        slots = slots,
+        effects = collectEffects(),
+        isStaff = playerIsStaff(current),
+    }
+end
+
+-- Read-only: отдаёт открытому окну «Облики» актуальное состояние.
+local function sendState(player)
+    if not player or not NobleNext.AIO or type(NobleNext.AIO.Handle) ~= "function" then return end
+    if type(player.GetGUID) ~= "function" then return end
+    local guid = player:GetGUID()
+    enqueue(guid, function(id, done)
+        CharDBQueryAsync(stateSelect .. id, function(row)
+            local current = GetPlayerByGUID(guid)
+            if current then
+                -- Сбой сборки состояния не должен оставить очередь персонажа занятой.
+                local ok, err = pcall(function()
+                    NobleNext.AIO.Handle(current, "NN_Appearance", "SyncState", buildState(current, guid, row))
+                end)
+                if not ok and type(NobleNext.LogError) == "function" then
+                    NobleNext.LogError("PermanentAppearance", "SyncState failed: " .. tostring(err))
+                end
+            end
+            done()
+        end)
+    end)
+end
+
 local function save(player, targetGuid, column, literal, message, apply)
     local issuerGuid = player:GetGUID()
     if not enqueue(targetGuid, function(id, done)
@@ -99,6 +179,10 @@ local function save(player, targetGuid, column, literal, message, apply)
 
         local function saved(ok)
             if ok then apply() end
+            -- Открытое окно «Облики» должно сразу увидеть новое значение, даже если команду
+            -- выполнил другой персонаж или GM (тогда обновится окно владельца targetGuid).
+            local targetPlayer = GetPlayerByGUID(targetGuid)
+            if targetPlayer then sendState(targetPlayer) end
             local issuer = GetPlayerByGUID(issuerGuid)
             if issuer then
                 issuer:SendBroadcastMessage(ok and message or "Не удалось сохранить постоянную внешность.")
@@ -263,6 +347,24 @@ if slotsSupported then
         waitingForEffects = {}
     end)
 end
+-- Окно «Облики» на клиенте просит состояние методом RequestState; ответ — SyncState.
+if NobleNext.AIO and type(NobleNext.AIO.AddHandlers) == "function" then
+    local Handlers = NobleNext.AIO.AddHandlers("NN_Appearance", {})
+    if type(Handlers) == "table" then
+        function Handlers.RequestState(player)
+            if not player then return end
+            if not ready then
+                if type(NobleNext.AIO.Handle) == "function" then
+                    NobleNext.AIO.Handle(player, "NN_Appearance", "SyncState",
+                        { enabled = false, slotsSupported = false, slots = {}, effects = {} })
+                end
+                return
+            end
+            sendState(player)
+        end
+    end
+end
+
 NobleNext.RegisterModule("PermanentAppearance", { layer = "Modules", enabled = ready })
 
 return Appearance
