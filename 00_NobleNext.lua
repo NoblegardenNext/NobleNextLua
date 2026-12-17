@@ -46,7 +46,6 @@ local MODULES = {
     "GM.POI.NNPoiInit",
     "GM.CustomNPC.NNCustomNpcInit",
     "GM.CustomNPC.NNCustomNpcClient",
-    "Modules.Housing.NNHousingInit",
     "Modules.AutoMount.NNAutoMountInit",
     "Modules.AurasEmotes.NNAuraEmoteInit",
     "Modules.PermanentAppearance.NNPermanentAppearanceInit",

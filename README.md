@@ -9,7 +9,7 @@
 |------|-------|------------|
 | **Core** | `Core/` | DB, Batch, AIO helpers, права через `NobleNext` |
 | **GM** | `GM/` | Инструменты GM/DM: Army, Master, GobMover, CustomNPC, POI |
-| **Modules** | `Modules/` | Общий геймплей: Housing, AutoMount |
+| **Modules** | `Modules/` | AutoMount, камеры, внешность, коллекция и настройка мира |
 
 Система 3d6: WORLD bootstrap
 регистрирует AIO и подтверждённую запись, MAP bootstrap передаёт спеллы-кубы через
@@ -18,6 +18,12 @@ native очередь GUID. Модуль остаётся неактивным �
 Точка входа — только `00_NobleNext.lua`. Init-модули в подпапках не регистрируют события сами.
 
 ## C++ vs Lua (2026)
+
+Обучением Housing управляет ядро. Для пропуска обучения задайте
+`Housing.TutorialsEnabled = 0` в активном `worldserver.conf` при поставке.
+По умолчанию обучение включено. Eluna при входе и перезагрузке не меняет
+квесты персонажа. Вызов `SetQuestStatus` не добавляет квест в список
+полученных наград, который проверяет `HousingTutorialChainComplete`.
 
 GM-команды чата (`.weather`, `.daytime`, `.gob tele`, `.movego`, `.wp*`, `.pet*`, battle, …) — **C++** `Custom/NobleNext/`. Lua: AIO UI (в т.ч. GobMover move/rotate) и bootstrap.
 
@@ -49,7 +55,7 @@ GM/
   Army/, MasterPanel/, GobMover/, CustomNPC/, GobTele/, Status/, POI/
 Modules/
   NNModulesInit.lua
-  Housing/, AutoMount/
+  AutoMount/, Camera/, AurasEmotes/, PermanentAppearance/, WorldSettings/, Collection/
 ```
 
 ## Диагностика

@@ -95,7 +95,10 @@ local function BehaviorLine(state)
 end
 
 local function HasModeAura()
-    return C_UnitAuras.GetPlayerAuraBySpellID(MODE_AURA_SPELL_ID) ~= nil
+    local query = C_UnitAuras and C_UnitAuras.GetPlayerAuraBySpellID
+    if type(query) ~= "function" then return false end
+    local ok, aura = pcall(query, MODE_AURA_SPELL_ID)
+    return ok and not (issecretvalue and issecretvalue(aura)) and aura ~= nil
 end
 
 -- Закрывает всё, что относится к настройке. Окно чтения записки остаётся: оно не про режим.
