@@ -1,5 +1,5 @@
 --[[
-    00_NobleNext.lua — единственная точка входа NobleNextLua для Eluna.
+    00_NobleNext.lua - единственная точка входа NobleNextLua для Eluna.
 
     Eluna auto-require'ит каждый *.lua по имени файла; shim'ы и Init в подпапках
     дублировали загрузку и ломали reload. Модули подключаются только отсюда.
@@ -33,6 +33,7 @@ local NobleNext = require("NobleNext")
 local MODULES = {
     "Core.NNCoreInit",
     "Modules.RPS_Combat.Init",
+    "Modules.Reputation.NNReputationInit",
     "GM.NNGmInit",
     "Modules.NNModulesInit",
     "GM.Status.NNStatusInit",

@@ -1,4 +1,4 @@
---[[ Modules/WorldSettings/NNWorldSettingsClient.lua — окна режима настройки мира
+--[[ Modules/WorldSettings/NNWorldSettingsClient.lua - окна режима настройки мира
 
     Этот файл уходит игроку через AIO и собирает окна из виджетов аддона NobleNextLib:
       - меню настройки своей гошки, из него же открываются коллекция объектов и панель правки

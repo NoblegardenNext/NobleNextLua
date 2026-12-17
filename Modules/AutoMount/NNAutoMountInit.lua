@@ -3,15 +3,15 @@
 -----------------------------------------------------------------------------------
 -- Multistate Eluna: ON_LOGIN / ON_LOGOUT регистрируются только в WORLD-потоке
 -- (GetStateMapId() == -1). Очередь выдачи обрабатывается глобальным таймером
--- CreateLuaEvent — по аналогии с tickers_by_threads_example.lua.
+-- CreateLuaEvent - по аналогии с tickers_by_threads_example.lua.
 --
 -- Player events (см. RegisterPlayerEvent в Eluna API):
---   3  ON_LOGIN   — WORLD — (event, player)
---   4  ON_LOGOUT  — WORLD — (event, player)
+--   3  ON_LOGIN   - WORLD - (event, player)
+--   4  ON_LOGOUT  - WORLD - (event, player)
 --
 -- Потоки:
---   WORLD (-1)  — регистрация хуков, глобальная очередь, GetPlayerByGUID
---   MAP  (>0)   — скрипт загружается, но хуки здесь не вешаем (иначе дубли / мимо)
+--   WORLD (-1)  - регистрация хуков, глобальная очередь, GetPlayerByGUID
+--   MAP  (>0)   - скрипт загружается, но хуки здесь не вешаем (иначе дубли / мимо)
 
 if not _G.NN_BOOTSTRAP_ACTIVE then return end
 

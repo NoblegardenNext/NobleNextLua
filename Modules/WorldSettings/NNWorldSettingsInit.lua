@@ -1,4 +1,4 @@
---[[ Modules/WorldSettings/NNWorldSettingsInit.lua — режим настройки мира (C++: .worldsettings)
+--[[ Modules/WorldSettings/NNWorldSettingsInit.lua - режим настройки мира (C++: .worldsettings)
 
     Игрок включает режим командой .worldsettings и кликает правой кнопкой по своей гошке.
     Ядро проверяет клик, запоминает выбранную гошку и из тика мира вызывает OnCoreEvent.

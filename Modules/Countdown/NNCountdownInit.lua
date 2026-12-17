@@ -1,8 +1,8 @@
 -----------------------------------------------------------------------------------
--- COUNTDOWN — групповой/рейдовый отсчёт с нативным Blizzard-таймером (сервер)
+-- COUNTDOWN - групповой/рейдовый отсчёт с нативным Blizzard-таймером (сервер)
 -----------------------------------------------------------------------------------
 -- Проблема WoW 12.1.5: клиент вне группы показывает отсчёт сам, но в группе/рейде
--- CMSG_DO_COUNTDOWN сервером не рассылается — остальные участники таймер не видят.
+-- CMSG_DO_COUNTDOWN сервером не рассылается - остальные участники таймер не видят.
 --
 -- Поток:
 --   клиент: `/countdown <n>` (Blizzard_ChatFrameBase/Shared/SlashCommands.lua:1616)
@@ -12,15 +12,15 @@
 --           -> хук в Modules/Countdown/NNCountdownClient.lua
 --           -> AIO.Handle("NNCountdown", "Start", seconds)
 --   сервер (этот файл): Handlers.Start(player, seconds) валидирует значение,
---           троттлит по группе (1000 мс, отмена 0 — всегда сразу) и рассылает
+--           троттлит по группе (1000 мс, отмена 0 - всегда сразу) и рассылает
 --           каждому участнику:
 --           AIO.Handle(member, "NNCountdown", "Show", seconds, name, guid)
 --   клиенты: Handlers.Show -> TimerTracker_OnEvent(TimerTracker,
---           "START_PLAYER_COUNTDOWN" | "CANCEL_PLAYER_COUNTDOWN", ...) —
+--           "START_PLAYER_COUNTDOWN" | "CANCEL_PLAYER_COUNTDOWN", ...) -
 --           нативный Blizzard-таймер (Blizzard_FrameXML/Timer.lua:181-196).
 --
 -- Регистрация: 00_NobleNext.lua MODULES -> "Modules.Countdown.NNCountdownInit".
--- Дополнительных команд/событий нет: единственный вход — AIO-хендлер "Start".
+-- Дополнительных команд/событий нет: единственный вход - AIO-хендлер "Start".
 -----------------------------------------------------------------------------------
 
 if not _G.NN_BOOTSTRAP_ACTIVE then return end
@@ -46,7 +46,7 @@ local M = {}
 local HANDLER_NAME = "NNCountdown"
 local HANDLER_METHOD = "Show"
 
--- Защита от спама: 1 сообщение на группу в секунду. Отмена (0) — вне лимита.
+-- Защита от спама: 1 сообщение на группу в секунду. Отмена (0) - вне лимита.
 local THROTTLE_MS = 1000
 
 -- Допустимые значения (как у клиента): целое 0..3600 секунд.
@@ -104,7 +104,7 @@ local function groupKey(group)
     return "unknown"
 end
 
---- Принимает только конечное целое 0..3600; иначе nil. AIO-payload — недоверенный.
+--- Принимает только конечное целое 0..3600; иначе nil. AIO-payload - недоверенный.
 local function NormalizeSeconds(value)
     local seconds = tonumber(value)
     if seconds == nil or seconds ~= seconds then
@@ -170,7 +170,7 @@ if AIO and type(AIO.AddHandlers) == "function" then
     Handlers = AIO.AddHandlers(HANDLER_NAME, {})
 else
     -- Без AIO рассылать некуда; модуль всё равно возвращаем, чтобы bootstrap
-    -- не падал (M.Handlers останется nil — тесты это проверяют отдельно).
+    -- не падал (M.Handlers останется nil - тесты это проверяют отдельно).
     Handlers = nil
     logError("AIO is unavailable; group countdown broadcast is disabled")
 end
@@ -194,7 +194,7 @@ local function sendToPlayer(member, seconds, senderName, senderGuid)
     return ok
 end
 
---- Handlers.Start(player, seconds) — запускает/отменяет отсчёт у всей группы/рейда.
+--- Handlers.Start(player, seconds) - запускает/отменяет отсчёт у всей группы/рейда.
 --- @return boolean sent true, если хотя бы одному участнику сообщение ушло.
 local function StartCountdown(player, seconds)
     if player == nil then
@@ -262,7 +262,7 @@ end
 -- Удобный алиас для тестов/локальной интеграции.
 M.Start = StartCountdown
 
---- Сброс троттлинга: без аргумента — весь, с группой/ключом — только для неё.
+--- Сброс троттлинга: без аргумента - весь, с группой/ключом - только для неё.
 function M.ClearThrottle(group)
     if group == nil then
         for key in pairs(lastSentAt) do

@@ -304,7 +304,7 @@ K.Races = {
                     {op = "add", target = "maxHealth", value = 1, perLevel = true},
                     {op = "add", target = "equipmentSpeedPenalty", value = -1},
                 },
-                todo = "TODO: «Закалка» + «Большой» и снижение штрафа — на предмет или на сумму не определено",
+                todo = "TODO: «Закалка» + «Большой» и снижение штрафа - на предмет или на сумму не определено",
             },
             {
                 key = "ancestral_traditions",
@@ -433,7 +433,7 @@ K.Races = {
                     {op = "set", target = "grants.innateSpell", value = true},
                     {op = "set", target = "roll_3d6_auto_fail_below", value = 9, trigger = true},
                 },
-                todo = "TODO: момент проверки «ниже 9» у Огра — до или после бонусов не определён",
+                todo = "TODO: момент проверки «ниже 9» у Огра - до или после бонусов не определён",
             },
         },
     },

@@ -27,7 +27,7 @@ local MESSAGES = {
     too_many_traits = "Можно выбрать только одну общую черту",
     trait_choice_required = "Черта требует выбрать Мастерство",
     invalid_trait_choice = "Выберите Мастерство для черты",
-    invalid_mastery = "Очки Мастерства — целые неотрицательные числа",
+    invalid_mastery = "Очки Мастерства - целые неотрицательные числа",
     unknown_mastery = "Неизвестное Мастерство",
     mastery_points_mismatch = "Распределите все очки Мастерства ровно",
     invalid_equipment = "Некорректная экипировка",
@@ -40,18 +40,18 @@ local MESSAGES = {
     invalid_starter = "Некорректный список стартовых предметов",
     too_many_items = "Можно взять не больше 6 стартовых предметов",
     invalid_draft = "В выборе персонажа есть ошибки",
-    revision_conflict = "Персонаж уже изменён — обновите форму",
+    revision_conflict = "Персонаж уже изменён - обновите форму",
     request_conflict = "Этот запрос уже использован с другими данными",
     request_pending = "Запрос уже обрабатывается",
     request_window_full = "Слишком много незавершённых запросов",
-    already_configured = "Персонаж уже настроен; изменение — через ведущего",
+    already_configured = "Персонаж уже настроен; изменение - через ведущего",
     not_configured = "У персонажа нет RP-настройки",
     already_reconfigure = "Перенастройка уже разрешена",
     permission_denied = "Недостаточно прав",
-    invalid_reason = "Укажите причину (3–255 символов)",
+    invalid_reason = "Укажите причину (3-255 символов)",
     target_not_found = "Персонаж не найден",
     actor_busy = "Персонаж занят другой операцией, повторите",
-    save_failed = "Не удалось сохранить; черновик сохранён — повторите",
+    save_failed = "Не удалось сохранить; черновик сохранён - повторите",
     partial_commit = "Сохранение прервано; требуется проверка ведущим",
     system_unavailable = "RP-система временно недоступна",
     creation_unavailable = "Создание персонажа недоступно: схема БД не применена",
@@ -66,11 +66,11 @@ local MESSAGES = {
     resources_kept = "Текущие ОЗ/ОЭ, Раны и XP сохраняются; максимумы пересчитываются",
     first_creation = "После подтверждения ОЗ и ОЭ будут восполнены до максимума",
     race_scope_only = "Сейчас можно изменить только расу и расовую особенность",
-    race_preset_current = "Расовый пресет не обновлялся — сброс расы недоступен",
+    race_preset_current = "Расовый пресет не обновлялся - сброс расы недоступен",
     race_reset_scope = "Сброшены только раса и расовая особенность; остальной выбор и ресурсы сохранены",
     archetype_scope_only = "Сейчас можно изменить только архетип",
     archetype_reset_scope = "Сброшен только архетип; остальной выбор и ресурсы сохранены",
-    archetype_reset_cost_changed = "Стоимость смены архетипа изменилась — проверьте цену и повторите",
+    archetype_reset_cost_changed = "Стоимость смены архетипа изменилась - проверьте цену и повторите",
     not_enough_money = "Недостаточно денег для смены архетипа",
 }
 function Cr.Message(code) return MESSAGES[code] or code end
@@ -972,7 +972,7 @@ function Cr.StaffResetRace(player, name, reason)
     local label = target and target:GetName() or name or guid
     ResetRace({actor = player, guid = guid, target = target, reason = reason, requestId = requestId, staff = true,
         notify = function(code, rec)
-            if code then Reply("RPS: сброс расы " .. label .. " — " .. Cr.Message(code))
+            if code then Reply("RPS: сброс расы " .. label .. " - " .. Cr.Message(code))
             else Reply("RPS: расовые данные " .. label .. " сброшены (ревизия " .. tostring(rec and rec.revision) .. ")") end
         end})
 end

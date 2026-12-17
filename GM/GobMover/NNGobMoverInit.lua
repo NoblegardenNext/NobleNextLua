@@ -1,4 +1,4 @@
---[[ GM/GobMover/NNGobMoverInit.lua — редактирование GameObject (C++: .movego) ]]
+--[[ GM/GobMover/NNGobMoverInit.lua - редактирование GameObject (C++: .movego) ]]
 
 if not _G.NN_BOOTSTRAP_ACTIVE then return end
 

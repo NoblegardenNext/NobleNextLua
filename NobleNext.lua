@@ -1,11 +1,11 @@
 --[[
-    NobleNext — shared core для серверных скриптов NobleNextLua.
+    NobleNext - shared core для серверных скриптов NobleNextLua.
 
     Предоставляет:
-      • единую проверку прав (GM/DM)
-      • безопасный поиск creature
-      • утилиты расстояния, логирования, цвета
-      • хелперы для регистрации событий с учётом WORLD/MAP state
+      * единую проверку прав (GM/DM)
+      * безопасный поиск creature
+      * утилиты расстояния, логирования, цвета
+      * хелперы для регистрации событий с учётом WORLD/MAP state
 
     Использование:
         local NobleNext = require("NobleNext")
@@ -22,7 +22,7 @@ package.loaded["NobleNext"] = NobleNext
 -- C++ (GobMover NotifyClientTarget) ищет lua_getglobal("NobleNext").
 _G.NobleNext = NobleNext
 
--- Подпапки NobleNextLua (Core/, GM/, Modules/, …)
+-- Подпапки NobleNextLua (Core/, GM/, Modules/, ...)
 local scriptPath = debug.getinfo(1, "S").source:match("^@(.+)[/\\][^/\\]+$") or "."
 package.path = scriptPath .. "/?.lua;"
     .. scriptPath .. "/?/?.lua;"
@@ -53,7 +53,7 @@ NobleNext.Events = {
 -- ---------------------------------------------------------------------------
 NobleNext.AIO = AIO or require("AIO")
 
--- C++ .movego → AIO (Custom/NobleNext/GobMover)
+-- C++ .movego -> AIO (Custom/NobleNext/GobMover)
 function NobleNext.GobMoverSetTarget(player, guid, name, serverPhaseId, entry, requestId)
     if not player or not NobleNext.AIO then return end
     NobleNext.AIO.Handle(player, "NN_GobMover", "SetTarget", tostring(guid or 0), name or "",
@@ -68,7 +68,7 @@ function NobleNext.IsMainState()
 end
 
 function NobleNext.IsMapState()
-    -- Карта 0 (Восточные Королевства) — валидная карта; только -1 означает world state.
+    -- Карта 0 (Восточные Королевства) - валидная карта; только -1 означает world state.
     return GetStateMapId() >= 0
 end
 
@@ -230,7 +230,7 @@ function NobleNext.FormatLocation(player)
         player:GetMapId(), x, y, z, tostring(player:GetPhaseMask()))
 end
 
--- Структурированный аудит → NobleNext_audit.log (cwd worldserver)
+-- Структурированный аудит -> NobleNext_audit.log (cwd worldserver)
 function NobleNext.LogAudit(module, action, player, details)
     local ts = os.date("%Y-%m-%d %H:%M:%S")
     local who = NobleNext.FormatPlayer(player)

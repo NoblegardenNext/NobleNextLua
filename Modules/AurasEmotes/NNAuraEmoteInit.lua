@@ -1,14 +1,14 @@
 -----------------------------------------------------------------------------------
--- АУРЫ И ЭМОЦИИ — серверные команды .rps paura / .rps taura / .rps pemote
+-- АУРЫ И ЭМОЦИИ - серверные команды .rps paura / .rps taura / .rps pemote / .rps temote
 -----------------------------------------------------------------------------------
 -- Применение/снятие идёт строго на самого игрока: выбранная цель игнорируется.
 -- Белый список: Modules/AurasEmotes/NNAuraEmoteData.lua
 --   Data.Auras[addonId]  = { spellId = <int>, name = <str> }
 --   Data.Emotes[emoteId] = { name = <str> }
--- Игроку НИКОГДА не показывается spellId — только ID каталога и имя.
+-- Игроку НИКОГДА не показывается spellId - только ID каталога и имя.
 --
 -- Поток: WORLD (GetStateMapId() == -1). Player events:
---   4  ON_LOGOUT  — очистка кэша троттлинга
+--   4  ON_LOGOUT  - очистка кэша троттлинга
 -----------------------------------------------------------------------------------
 
 if not _G.NN_BOOTSTRAP_ACTIVE then return end
@@ -209,21 +209,21 @@ end
 
 local function sendAuraHelp(player, targetMode)
     if targetMode then
-        notify(player, COLOR_INFO .. "[Ауры]|r Команды (действуют на выбранную цель — игрока или НИП):")
-        notify(player, "  .rps taura <ID> — применить или снять ауру на цели")
-        notify(player, "  .rps taura off <ID> — снять ауру с цели")
-        notify(player, "  .rps taura remove <ID> — снять ауру с цели")
-        notify(player, "  .rps taura clear — снять все ауры из списка с цели")
-        notify(player, "  .rps taura help — эта справка")
+        notify(player, COLOR_INFO .. "[Ауры]|r Команды (действуют на выбранную цель - игрока или НИП):")
+        notify(player, "  .rps taura <ID> - применить или снять ауру на цели")
+        notify(player, "  .rps taura off <ID> - снять ауру с цели")
+        notify(player, "  .rps taura remove <ID> - снять ауру с цели")
+        notify(player, "  .rps taura clear - снять все ауры из списка с цели")
+        notify(player, "  .rps taura help - эта справка")
         return
     end
     notify(player, COLOR_INFO .. "[Ауры]|r Команды (действуют только на вас):")
-    notify(player, "  .rps paura <ID> — применить или снять ауру из списка")
-    notify(player, "  .rps paura off <ID> — снять ауру")
-    notify(player, "  .rps paura remove <ID> — снять ауру")
-    notify(player, "  .rps paura clear — снять все ауры из списка")
-    notify(player, "  .rps taura <ID> — применить или снять ауру на выбранной цели")
-    notify(player, "  .rps paura help — эта справка")
+    notify(player, "  .rps paura <ID> - применить или снять ауру из списка")
+    notify(player, "  .rps paura off <ID> - снять ауру")
+    notify(player, "  .rps paura remove <ID> - снять ауру")
+    notify(player, "  .rps paura clear - снять все ауры из списка")
+    notify(player, "  .rps taura <ID> - применить или снять ауру на выбранной цели")
+    notify(player, "  .rps paura help - эта справка")
 end
 
 local function resolveAuraTarget(player, targetMode)
@@ -344,36 +344,51 @@ local function sendEmoteUnknown(player, arg)
     notify(player, COLOR_ERROR .. "[Эмоции]|r Неизвестный ID эмоции: " .. tostring(arg) .. ".")
 end
 
-local function sendEmoteHelp(player)
+local function sendEmoteHelp(player, targetMode)
+    if targetMode then
+        notify(player, "  .rps temote <ID> - временно применить эмоцию к выбранному НИП")
+        notify(player, "  .rps temote clear - сбросить эмоцию НИП")
+        return
+    end
     notify(player, COLOR_INFO .. "[Эмоции]|r Команды (действуют только на вас):")
-    notify(player, "  .rps pemote <ID> — применить эмоцию из списка")
-    notify(player, "  .rps pemote clear — сбросить эмоцию")
-    notify(player, "  .rps pemote reset — сбросить эмоцию")
-    notify(player, "  .rps pemote help — эта справка")
+    notify(player, "  .rps pemote <ID> - применить эмоцию из списка")
+    notify(player, "  .rps pemote clear - сбросить эмоцию")
+    notify(player, "  .rps pemote reset - сбросить эмоцию")
+    notify(player, "  .rps pemote help - эта справка")
 end
 
-local function setEmote(player, id, entry)
-    if type(player.EmoteState) == "function" then
-        player:EmoteState(id)
+local function setEmote(player, id, entry, targetMode)
+    local unit = player
+    if targetMode then
+        local selected = player:GetSelection()
+        unit = selected and selected:ToCreature()
+        if not unit then
+            notify(player, COLOR_ERROR .. "[Эмоции]|r Выберите НИП.")
+            return
+        end
     end
-    if id == 0 then
+    unit:EmoteState(id)
+    if targetMode then
+        local action = id == 0 and "Эмоция сброшена" or ("Применена эмоция #" .. id)
+        notify(player, COLOR_SUCCESS .. "[Эмоции]|r " .. action .. " (" .. targetDisplayName(unit) .. ").")
+    elseif id == 0 then
         notify(player, COLOR_SUCCESS .. "[Эмоции]|r Эмоция сброшена.")
     else
         notify(player, COLOR_SUCCESS .. "[Эмоции]|r Применена эмоция #" .. tostring(id) .. ": " .. nameOf(entry) .. ".")
     end
 end
 
-local function handleEmoteCommand(player, args)
+local function handleEmoteCommand(player, args, targetMode)
     local arg = args:match("^(%S*)") or ""
     local lowered = arg:lower()
 
     if arg == "" or lowered == "help" then
-        sendEmoteHelp(player)
+        sendEmoteHelp(player, targetMode)
         return false
     end
 
     if lowered == "clear" or lowered == "reset" then
-        setEmote(player, 0, emoteEntry(0))
+        setEmote(player, 0, emoteEntry(0), targetMode)
         return false
     end
 
@@ -383,7 +398,7 @@ local function handleEmoteCommand(player, args)
         sendEmoteUnknown(player, arg)
         return false
     end
-    setEmote(player, id, entry)
+    setEmote(player, id, entry, targetMode)
     return false
 end
 
@@ -414,7 +429,7 @@ function M.OnCoreCommand(player, command)
         return true
     end
     local subLower = sub:lower()
-    if subLower ~= "paura" and subLower ~= "taura" and subLower ~= "pemote" then
+    if subLower ~= "paura" and subLower ~= "taura" and subLower ~= "pemote" and subLower ~= "temote" then
         return true
     end
 
@@ -433,7 +448,7 @@ function M.OnCoreCommand(player, command)
     if subLower == "taura" then
         return handleAuraCommand(player, args or "", true)
     end
-    return handleEmoteCommand(player, args or "")
+    return handleEmoteCommand(player, args or "", subLower == "temote")
 end
 
 function M.ClearThrottle(player)

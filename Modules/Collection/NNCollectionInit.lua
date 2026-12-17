@@ -1,4 +1,4 @@
---[[ Modules/Collection/NNCollectionInit.lua — коллекция объектов игрока (C++: .collection)
+--[[ Modules/Collection/NNCollectionInit.lua - коллекция объектов игрока (C++: .collection)
 
     У Battle.net-аккаунта есть «сундук»: какие гошки в нём лежат и по сколько штук. Игрок
     открывает окно коллекции и кнопкой «Установить» на плитке ставит объект в мир прицелом по

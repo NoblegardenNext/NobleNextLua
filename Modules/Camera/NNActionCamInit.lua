@@ -1,5 +1,5 @@
 -----------------------------------------------------------------------------------
--- ACTIONCAM — серверная команда .rps actioncam
+-- ACTIONCAM - серверная команда .rps actioncam
 -----------------------------------------------------------------------------------
 -- Включает/настраивает/выключает режим ActionCam на клиенте WoW 12.1.5.
 -- На 12.1.5 клиентская `/console ActionCam on` не работает, поэтому режим
@@ -7,7 +7,7 @@
 --     Modules/Camera/NNActionCamClient.lua  (AIO "NNActionCam" / "Apply")
 --
 -- Поток: WORLD (GetStateMapId() == -1). Player events:
---   4  ON_LOGOUT  — сброс троттлинга и запомненного режима
+--   4  ON_LOGOUT  - сброс троттлинга и запомненного режима
 --
 -- Команда доступна ВСЕМ игрокам (не только GM/DM).
 -----------------------------------------------------------------------------------
@@ -77,8 +77,8 @@ end
 -- Троттлинг: 300 мс на игрока, GetCurrTime() в миллисекундах
 -- ---------------------------------------------------------------------------
 local lastCommandAt = {}
--- [playerKey(player)] = "basic" | "full" | "off" — для toggle без аргументов.
--- Ключ — ВСЕГДА строка (см. playerKey): таблица не может использовать
+-- [playerKey(player)] = "basic" | "full" | "off" - для toggle без аргументов.
+-- Ключ - ВСЕГДА строка (см. playerKey): таблица не может использовать
 -- uint64 userdata как стабильный ключ.
 local playerMode = {}
 
@@ -99,7 +99,7 @@ end
 --- userdata как ключ таблицы никогда не совпадал между вызовами:
 --- playerMode[low] писался одним объектом, а читался другим, из-за чего
 --- IsEnabled(member) всегда возвращал false (ActionCam «не включался» для
---- групповых камер). Поэтому ключ таблицы — ВСЕГДА строка tostring(low):
+--- групповых камер). Поэтому ключ таблицы - ВСЕГДА строка tostring(low):
 --- tostring у userdata стабилен и не зависит от identity объекта.
 local function playerKey(player)
     if player == nil then
@@ -144,7 +144,7 @@ end
 -- ---------------------------------------------------------------------------
 -- Канонические значения playerMode: "basic" | "full" (включено), "off"
 -- (выключено). "on" больше не выставляется, но читается как legacy-алиас
--- включённого состояния — старые сессии/сохранённые значения не ломаются.
+-- включённого состояния - старые сессии/сохранённые значения не ломаются.
 local ENABLED_MODES = {
     basic = true,
     full  = true,
@@ -164,7 +164,7 @@ local function modeOf(player)
     return playerMode[key]
 end
 
---- M.IsEnabled(player) — включён ли ActionCam у игрока.
+--- M.IsEnabled(player) - включён ли ActionCam у игрока.
 --- true для "basic"/"full" (и legacy "on"), false для "off"/nil.
 --- Используется NNCameraInit.lua для фильтрации групповых камер
 --- (targetcam/selfcam/streamcam) только на игроков с включённым ActionCam.
@@ -172,7 +172,7 @@ function M.IsEnabled(player)
     return ENABLED_MODES[modeOf(player)] == true
 end
 
---- M.SetEnabled(player, enabled) — включить/выключить состояние ActionCam.
+--- M.SetEnabled(player, enabled) - включить/выключить состояние ActionCam.
 --- true -> "basic", false/nil -> "off". AIO-трафик НЕ создаёт: это способ
 --- синхронизировать серверное состояние (например, после ReportState).
 function M.SetEnabled(player, enabled)
@@ -215,13 +215,13 @@ end
 -- ---------------------------------------------------------------------------
 local function sendHelp(player)
     notify(player, COLOR_INFO .. PREFIX .. "Команды (доступны всем игрокам):")
-    notify(player, "  .rps actioncam — переключить ActionCam (вкл/выкл)")
-    notify(player, "  .rps actioncam on | basic | 1 — базовый режим (комфортный)")
-    notify(player, "  .rps actioncam full | 2 — полный режим (фокус на цели)")
-    notify(player, "  .rps actioncam off | reset | default | 0 — камера по умолчанию")
-    notify(player, "  .rps actioncam shoulder <число> — плечо камеры, от -3 до 3 (можно 0,5)")
-    notify(player, "  .rps actioncam status — текущие параметры камеры")
-    notify(player, "  .rps actioncam help — эта справка")
+    notify(player, "  .rps actioncam - переключить ActionCam (вкл/выкл)")
+    notify(player, "  .rps actioncam on | basic | 1 - базовый режим (комфортный)")
+    notify(player, "  .rps actioncam full | 2 - полный режим (фокус на цели)")
+    notify(player, "  .rps actioncam off | reset | default | 0 - камера по умолчанию")
+    notify(player, "  .rps actioncam shoulder <число> - плечо камеры, от -3 до 3 (можно 0,5)")
+    notify(player, "  .rps actioncam status - текущие параметры камеры")
+    notify(player, "  .rps actioncam help - эта справка")
 end
 
 -- ---------------------------------------------------------------------------
@@ -302,7 +302,7 @@ local function handleActionCamCommand(player, args)
                 .. rest .. " (допустимо от -3 до 3).")
             return false
         end
-        -- Плечо — это уже ActionCam-настройка: если игрок до этого не включал
+        -- Плечо - это уже ActionCam-настройка: если игрок до этого не включал
         -- режим (nil/"off"), считаем ActionCam включённой (basic), чтобы
         -- групповые камеры видели его как активного. Плечо 0 ничего не значит
         -- и состояние не меняет.
@@ -443,7 +443,7 @@ end
 if AIO and type(AIO.AddHandlers) == "function" then
     local Handlers = AIO.AddHandlers(HANDLER_NAME, {})
     if type(Handlers) == "table" then
-        --- Handlers.ReportState(player, enabled) — enabled: true/false, 1/0,
+        --- Handlers.ReportState(player, enabled) - enabled: true/false, 1/0,
         --- "on"/"off", "basic"/"full".
         Handlers.ReportState = function(player, enabled)
             if player == nil then

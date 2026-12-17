@@ -882,7 +882,7 @@ function I.Install(R, H)
         if bag then I.Set(player, tonumber(bag), tonumber(slot), json, reason, request)
         else
             player:SendBroadcastMessage("Используйте: .rps item show|set|catalog; .rps item grade <сумка> <слот> <0-5>;"
-                .. " .rps item enchant <сумка> <слот> <id|0>; .rps item gem <сумка> <слот> <1-3> <id|0> (цель — выбранный игрок)")
+                .. " .rps item enchant <сумка> <слот> <id|0>; .rps item gem <сумка> <слот> <1-3> <id|0> (цель - выбранный игрок)")
         end
         return false
     end

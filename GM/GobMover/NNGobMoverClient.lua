@@ -1,6 +1,6 @@
 --[[ GM/GobMover/NNGobMoverClient
 
-    Не проверять NN_BOOTSTRAP_ACTIVE до AddAddon — иначе клиент не получает SetTarget.
+    Не проверять NN_BOOTSTRAP_ACTIVE до AddAddon - иначе клиент не получает SetTarget.
 ]]
 
 local AIO = AIO or require("AIO")

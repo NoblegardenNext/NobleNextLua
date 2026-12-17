@@ -1,34 +1,34 @@
---[[ Modules/Countdown/NNCountdownClient.lua — клиентский AIO-скрипт группового отсчёта
+--[[ Modules/Countdown/NNCountdownClient.lua - клиентский AIO-скрипт группового отсчёта
 
     Рассылается клиенту через AIO.AddAddon() (см. 00_NobleNext.lua: список
     MODULES содержит "Modules.Countdown.NNCountdownClient"). На сервере в main
-    state AddAddon() регистрирует файл и возвращает true — тело ниже выполняется
+    state AddAddon() регистрирует файл и возвращает true - тело ниже выполняется
     только на клиенте.
 
-    ВАЖНО: до AIO.AddAddon() нельзя проверять NN_BOOTSTRAP_ACTIVE — на клиенте
+    ВАЖНО: до AIO.AddAddon() нельзя проверять NN_BOOTSTRAP_ACTIVE - на клиенте
     этого флага нет, иначе файл не зарегистрируется на сервере.
 
     Зачем это нужно (WoW 12.1.5):
-      • `/countdown <time>` (Blizzard_ChatFrameBase/Shared/SlashCommands.lua:1616)
+      * `/countdown <time>` (Blizzard_ChatFrameBase/Shared/SlashCommands.lua:1616)
         и кнопка «Обратный отсчёт» в рейде
         (Blizzard_CompactRaidFrameManager.lua:1262, DoCountdown(10)) вызывают
         C_PartyInfo.DoCountdown(number);
-      • вне группы клиент показывает таймер сам (локальный solo-отсчёт), но в
+      * вне группы клиент показывает таймер сам (локальный solo-отсчёт), но в
         группе/рейде CMSG_DO_COUNTDOWN сервером не рассылается, поэтому
         остальные участники отсчёт не видят.
 
     Решение:
       1) хук C_PartyInfo.DoCountdown (идемпотентно, флаг NN_COUNTDOWN_HOOKED);
-      2) если игрок в группе/рейде — AIO.Handle("NNCountdown", "Start", seconds)
+      2) если игрок в группе/рейде - AIO.Handle("NNCountdown", "Start", seconds)
          на сервер (NNCountdownInit.lua);
       3) сервер рассылает "Show" каждому участнику группы/рейда;
       4) каждый клиент запускает НАТИВНЫЙ Blizzard-таймер, вызывая
          TimerTracker_OnEvent с событием START_PLAYER_COUNTDOWN (или
-         CANCEL_PLAYER_COUNTDOWN для 0) — ровно так, как это делает
+         CANCEL_PLAYER_COUNTDOWN для 0) - ровно так, как это делает
          Blizzard_FrameXML/Timer.lua:181-196 при получении события от сервера.
 
     Канал: AIO "NNCountdown" / метод "Show":
-        Show(seconds, senderName, senderGuid) — секунды, имя и GUID инициатора.
+        Show(seconds, senderName, senderGuid) - секунды, имя и GUID инициатора.
     Публичный глобал для локальной интеграции/тестов:
         _G.NobleNextCountdown.Show(seconds, senderName, senderGuid)
 ]]
@@ -123,7 +123,7 @@ end
 -- ---------------------------------------------------------------------------
 -- AIO-обработчик: показать/отменить нативный Blizzard-таймер
 -- ---------------------------------------------------------------------------
---- Handlers.Show(player, seconds, senderName, senderGuid) — вызывается сервером.
+--- Handlers.Show(player, seconds, senderName, senderGuid) - вызывается сервером.
 --- player на клиенте не нужен; первый аргумент присутствует по протоколу AIO.
 function Handlers.Show(_, seconds, senderName, senderGuid)
     local value = NormalizeSeconds(seconds)
@@ -141,7 +141,7 @@ function Handlers.Show(_, seconds, senderName, senderGuid)
     local name = tostring(senderName or "")
     local guid = tostring(senderGuid or "")
 
-    -- seconds == 0 — отмена отсчёта (нативно это CANCEL_PLAYER_COUNTDOWN).
+    -- seconds == 0 - отмена отсчёта (нативно это CANCEL_PLAYER_COUNTDOWN).
     if value == 0 then
         local ok = pcall(onEvent, tracker, "CANCEL_PLAYER_COUNTDOWN", guid, true, name)
         return ok
@@ -154,7 +154,7 @@ function Handlers.Show(_, seconds, senderName, senderGuid)
         return true
     end
 
-    -- Fallback: клиент без PlayerCountdown-события — общий таймер.
+    -- Fallback: клиент без PlayerCountdown-события - общий таймер.
     -- (Enum.StartTimerType.PlayerCountdown или 3), timeSeconds, totalTime.
     local fallbackOk = pcall(onEvent, tracker, "START_TIMER",
         GetPlayerCountdownTimerType(), value, value)

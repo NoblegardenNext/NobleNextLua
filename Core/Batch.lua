@@ -1,4 +1,4 @@
---[[ Core/Batch.lua — chunked processing ]]
+--[[ Core/Batch.lua - chunked processing ]]
 local NobleNext = require("NobleNext")
 
 local Batch = {}

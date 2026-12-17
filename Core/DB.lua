@@ -1,4 +1,4 @@
---[[ Core/DB.lua — CharDB helpers ]]
+--[[ Core/DB.lua - CharDB helpers ]]
 local DB = {}
 
 function DB.EscapeSqlString(s)

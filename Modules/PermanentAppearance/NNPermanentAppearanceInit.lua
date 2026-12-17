@@ -4,7 +4,8 @@ local NobleNext = require("NobleNext")
 local Appearance = {}
 NobleNext.PermanentAppearance = Appearance
 
-local PLAYER_SCALE = { min = 0.5, max = 1.3 }
+local PLAYER_SCALE = { min = 0.80, max = 1.05 }
+local SLOT_SCALE = { min = 0.5, max = 1.3 }
 local STAFF_SCALE = { min = 0.1, max = 10 }
 local PLAYER_EVENT_ON_LOGIN = 3
 local MAX_DISPLAY_ID = 4294967295
@@ -55,6 +56,14 @@ local function enqueue(guid, operation)
     return true
 end
 
+-- A missing checker is not a negative DB2 lookup. The native setters also validate saved IDs.
+local function morphAvailable(id)
+    if id == 0 then return true end
+    if type(IsRpsMorphDisplay) ~= "function" then return nil end
+    local ok, available = pcall(IsRpsMorphDisplay, id)
+    if ok then return available end
+end
+
 local function loadSlots(guid)
     enqueue(guid, function(id, done)
         CharDBQueryAsync(slotSelect .. id, function(row)
@@ -62,7 +71,9 @@ local function loadSlots(guid)
                 for slot = 1, 3 do
                     local offset = (slot - 1) * 3
                     local effect = effects[row:GetUInt32(offset + 2)]
-                    ApplyRpsAppearanceSlot(guid, slot, row:GetUInt32(offset), row:GetDouble(offset + 1), effect and effect.kit or 0)
+                    local morph = row:GetUInt32(offset)
+                    if morphAvailable(morph) == false then morph = 0 end
+                    ApplyRpsAppearanceSlot(guid, slot, morph, row:GetDouble(offset + 1), effect and effect.kit or 0)
                 end
             end
             done()
@@ -77,10 +88,24 @@ local function loadAppearance(_, player)
         CharDBQueryAsync(sql, function(row)
             if row then
                 local scale, morph = row:GetDouble(0), row:GetUInt32(1)
-                local scaleArg = (scale and scale > 0 and scale ~= 1) and scale or nil
-                local morphArg = (morph and morph > 0) and morph or nil
+                local reset = scale < PLAYER_SCALE.min or scale > PLAYER_SCALE.max
+                local scaleArg = reset and 1 or (scale ~= 1 and scale or nil)
+                local morphArg = (morph and morph > 0 and morphAvailable(morph) ~= false) and morph or nil
                 if scaleArg or morphArg then
                     ApplyRpsPermanentAppearance(guid, scaleArg, morphArg)
+                end
+                if reset then
+                    local update = ("UPDATE rps_character_appearance SET perm_scale = 1 WHERE guid = %s AND (perm_scale < %s OR perm_scale > %s)")
+                        :format(id, PLAYER_SCALE.min, PLAYER_SCALE.max)
+                    local function saved(ok)
+                        local current = GetPlayerByGUID(guid)
+                        if current and not ok then
+                            current:SendBroadcastMessage("Рост сброшен до 1, но сохранить сброс не удалось.")
+                        end
+                        done()
+                    end
+                    if not pcall(RpsCommitAsync, "characters", { update }, saved) then saved(false) end
+                    return
                 end
             end
             done()
@@ -122,13 +147,25 @@ local function playerIsStaff(current)
 end
 
 local function buildState(current, guid, row)
+    -- Keep the saved IDs editable even if the client's model is absent from the current DB2.
+    local unavailableMorphs
+    local function savedMorph(offset)
+        local id = row:GetUInt32(offset)
+        if morphAvailable(id) == false then
+            unavailableMorphs = unavailableMorphs or {}
+            unavailableMorphs[id] = true
+        end
+        return id
+    end
+
+    local permMorph = savedMorph(1)
     local slots = {}
     for slot = 1, 3 do
         local offset = 2 + (slot - 1) * 3
         slots[slot] = {
-            morph = row and row:GetUInt32(offset) or 0,
-            size = row and row:GetDouble(offset + 1) or 0,
-            effect = row and row:GetUInt32(offset + 2) or 0,
+            morph = savedMorph(offset),
+            size = row:GetDouble(offset + 1),
+            effect = row:GetUInt32(offset + 2),
         }
     end
 
@@ -140,8 +177,9 @@ local function buildState(current, guid, row)
     return {
         enabled = ready == true,
         slotsSupported = slotsSupported == true and effects ~= nil,
-        permScale = row and row:GetDouble(0) or 1,
-        permMorph = row and row:GetUInt32(1) or 0,
+        permScale = row:GetDouble(0),
+        permMorph = permMorph,
+        unavailableMorphs = unavailableMorphs,
         activeSlot = activeSlot,
         slots = slots,
         effects = collectEffects(),
@@ -160,6 +198,11 @@ local function sendState(player)
             if current then
                 -- Сбой сборки состояния не должен оставить очередь персонажа занятой.
                 local ok, err = pcall(function()
+                    -- LEFT JOIN already returns defaults for a character without saved settings.
+                    if not row then
+                        current:SendBroadcastMessage("Не удалось загрузить облики. Нажмите «Обновить», чтобы повторить запрос.")
+                        return
+                    end
                     NobleNext.AIO.Handle(current, "NN_Appearance", "SyncState", buildState(current, guid, row))
                 end)
                 if not ok and type(NobleNext.LogError) == "function" then
@@ -220,10 +263,14 @@ local function listSlots(player)
                 for slot = 1, 3 do
                     local offset = (slot - 1) * 3
                     local morph, size, effectId = row:GetUInt32(offset), row:GetDouble(offset + 1), row:GetUInt32(offset + 2)
+                    local available = morphAvailable(morph)
+                    local model = tostring(morph)
+                    if available == false then model = model .. " (недоступна)"
+                    elseif available == nil then model = model .. " (не проверена)" end
                     local effect = effects[effectId]
                     local label = effect and effect.name or (effectId == 0 and "нет" or "недоступен")
-                    current:SendBroadcastMessage(("Облик %d%s. Модель: %d. Размер: %s. Эффект: %d (%s).")
-                        :format(slot, active == slot and " (активен)" or "", morph, size == 0 and "обычный" or tostring(size), effectId, label))
+                    current:SendBroadcastMessage(("Облик %d%s. Модель: %s. Размер: %s. Эффект: %d (%s).")
+                        :format(slot, active == slot and " (активен)" or "", model, size == 0 and "обычный" or tostring(size), effectId, label))
                 end
             elseif current then
                 current:SendBroadcastMessage("Не удалось загрузить список обликов.")
@@ -243,7 +290,7 @@ local function handleSlotCommand(player, command, arguments, targetGuid, targetN
         return
     end
     if command == "effects" then
-        player:SendBroadcastMessage("Эффекты превращения. 0 — без эффекта.")
+        player:SendBroadcastMessage("Эффекты превращения. 0 - без эффекта.")
         local ids = {}
         for id in pairs(effects) do ids[#ids + 1] = id end
         table.sort(ids)
@@ -261,7 +308,7 @@ local function handleSlotCommand(player, command, arguments, targetGuid, targetN
 
     local value, kit
     if property == "size" then
-        local limits = command == "sslot" and STAFF_SCALE or PLAYER_SCALE
+        local limits = command == "sslot" and STAFF_SCALE or SLOT_SCALE
         value = parseScale(raw, limits, true)
         if not value then
             player:SendBroadcastMessage(("Размер облика от %s до %s. Значение 0 возвращает обычный масштаб."):format(limits.min, limits.max))
@@ -269,7 +316,7 @@ local function handleSlotCommand(player, command, arguments, targetGuid, targetN
         end
     else
         value = parseId(raw)
-        local valid = value == 0 or (value and ((property == "morph" and IsRpsMorphDisplay(value)) or (property == "effect" and effects[value])))
+        local valid = value == 0 or (value and ((property == "morph" and morphAvailable(value)) or (property == "effect" and effects[value])))
         if not valid then
             player:SendBroadcastMessage(property == "morph" and "Укажите существующий DisplayID или 0."
                 or "Укажите номер из .rps pperm effects или 0.")
@@ -311,7 +358,7 @@ function Appearance.OnCoreCommand(player, input, targetGuid, targetName)
         column, literal = "perm_scale", tostring(value)
     else
         value = parseId(raw)
-        if not value or (value ~= 0 and not IsRpsMorphDisplay(value)) then
+        if not value or not morphAvailable(value) then
             player:SendBroadcastMessage("Укажите один существующий DisplayID. Значение 0 снимает постоянный морф.")
             return
         end
@@ -347,7 +394,7 @@ if slotsSupported then
         waitingForEffects = {}
     end)
 end
--- Окно «Облики» на клиенте просит состояние методом RequestState; ответ — SyncState.
+-- Окно «Облики» на клиенте просит состояние методом RequestState; ответ - SyncState.
 if NobleNext.AIO and type(NobleNext.AIO.AddHandlers) == "function" then
     local Handlers = NobleNext.AIO.AddHandlers("NN_Appearance", {})
     if type(Handlers) == "table" then

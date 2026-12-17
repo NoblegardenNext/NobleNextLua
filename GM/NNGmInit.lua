@@ -1,4 +1,4 @@
---[[ GM/NNGmInit.lua — bootstrap GM/DM staff layer ]]
+--[[ GM/NNGmInit.lua - bootstrap GM/DM staff layer ]]
 if not _G.NN_BOOTSTRAP_ACTIVE then return end
 
 local NobleNext = require("NobleNext")

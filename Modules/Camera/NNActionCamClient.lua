@@ -1,29 +1,29 @@
---[[ Modules/Camera/NNActionCamClient.lua — клиентский AIO-скрипт ActionCam
+--[[ Modules/Camera/NNActionCamClient.lua - клиентский AIO-скрипт ActionCam
 
     Рассылается клиенту через AIO.AddAddon() (см. 00_NobleNext.lua: список
     MODULES содержит "Modules.Camera.NNActionCamClient"). На сервере в main
-    state AddAddon() регистрирует файл и возвращает true — тело ниже
+    state AddAddon() регистрирует файл и возвращает true - тело ниже
     выполняется только на клиенте.
 
-    ВАЖНО: до AIO.AddAddon() нельзя проверять NN_BOOTSTRAP_ACTIVE — на
+    ВАЖНО: до AIO.AddAddon() нельзя проверять NN_BOOTSTRAP_ACTIVE - на
     клиенте этого флага нет, иначе аддон не зарегистрируется на сервере.
 
     Канал: AIO "NNActionCam" / метод "Apply".
     Сервер (NNActionCamInit.lua) шлёт: Apply(<mode>[, <value>]):
-        "basic"            — комфортный ActionCam (плечо 0.85)
-        "full"             — кинематографичный ActionCam (фокус на цели)
-        "off"              — камера по умолчанию (сброс тестовых CVar)
-        "shoulder", <num>  — только test_cameraOverShoulder (-3..3)
-        "status"           — вывести текущие CVar в чат
+        "basic"            - комфортный ActionCam (плечо 0.85)
+        "full"             - кинематографичный ActionCam (фокус на цели)
+        "off"              - камера по умолчанию (сброс тестовых CVar)
+        "shoulder", <num>  - только test_cameraOverShoulder (-3..3)
+        "status"           - вывести текущие CVar в чат
 
     Плавность поворота камеры (три дополнительных CVar: cameraYawSmoothSpeed,
     cameraPitchSmoothSpeed, cameraSmoothStyle) задаётся пресетами basic/full/off.
-    Временный «особо плавный» переход — отдельный метод канала:
-        SmoothFocus(<enabled>) — true: снимок текущих значений + 35/12/4,
+    Временный «особо плавный» переход - отдельный метод канала:
+        SmoothFocus(<enabled>) - true: снимок текущих значений + 35/12/4,
                                  false: восстановить снимок и очистить его.
 
     WoW 12.1.5: `/console ActionCam on` не работает, поэтому основной
-    механизм — прямые C_CVar.SetCVar (SetCVar в старых клиентах).
+    механизм - прямые C_CVar.SetCVar (SetCVar в старых клиентах).
     ConsoleExec("ActionCam ...") вызывается лишь как best-effort дополнение,
     причём ТОЛЬКО ДО установки CVar из PRESETS: встроенная команда ActionCam
     перезаписывает test_camera* обратно в 0, поэтому наши значения обязаны
@@ -77,7 +77,7 @@ local PRESET_ORDER = {
 }
 
 -- Три CVar плавности. Для SmoothFocus(true) нужен их полный список, а для
--- восстановления — исходные значения, снятые до первого включения.
+-- восстановления - исходные значения, снятые до первого включения.
 local SMOOTH_CVARS = {
     "cameraYawSmoothSpeed",
     "cameraPitchSmoothSpeed",
@@ -91,10 +91,10 @@ local SMOOTH_FOCUS_VALUES = {
     cameraSmoothStyle      = "4",
 }
 
--- Снимок CVar плавности на момент первого SmoothFocus(true); nil — снимка нет.
+-- Снимок CVar плавности на момент первого SmoothFocus(true); nil - снимка нет.
 local savedSmooth = nil
 
--- Пресеты CVar для WoW 12.1.5. Значения — всегда строки (как в C_CVar.SetCVar).
+-- Пресеты CVar для WoW 12.1.5. Значения - всегда строки (как в C_CVar.SetCVar).
 local PRESETS = {
     -- Комфортный ActionCam.
     basic = {
@@ -146,7 +146,7 @@ local PRESETS = {
     },
 }
 
--- Best-effort консольные команды (основной путь — SetCVar, эта ветка может
+-- Best-effort консольные команды (основной путь - SetCVar, эта ветка может
 -- быть отключена/сломана на 12.1.5, поэтому она идёт под pcall и не влияет
 -- на результат).
 local CONSOLE_COMMANDS = {
@@ -331,7 +331,7 @@ end
 -- ---------------------------------------------------------------------------
 -- AIO-обработчики
 -- ---------------------------------------------------------------------------
---- Handlers.Apply(player, mode, value) — вызывается сервером через AIO.
+--- Handlers.Apply(player, mode, value) - вызывается сервером через AIO.
 --- player на клиенте не нужен; первый аргумент присутствует по протоколу AIO.
 function Handlers.Apply(_, mode, value)
     local requested = tostring(mode or ""):lower()
@@ -465,7 +465,7 @@ local function RestoreSmoothValues()
     return restored
 end
 
---- Handlers.SmoothFocus(player, enabled) — AIO "NNActionCam" / "SmoothFocus".
+--- Handlers.SmoothFocus(player, enabled) - AIO "NNActionCam" / "SmoothFocus".
 --- true:  один раз сохраняет текущие cameraYawSmoothSpeed/PitchSmoothSpeed/
 ---        SmoothStyle и ставит особо плавный переход 35/12/4.
 --- false: восстанавливает снимок (если он был) и очищает его.

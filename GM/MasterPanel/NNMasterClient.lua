@@ -1,4 +1,4 @@
---[[ GM/MasterPanel/NNMasterClient — AIO client (no NN_BOOTSTRAP_ACTIVE gate before AddAddon) ]]
+--[[ GM/MasterPanel/NNMasterClient - AIO client (no NN_BOOTSTRAP_ACTIVE gate before AddAddon) ]]
 
 local AIO = AIO or require("AIO")
 if AIO.AddAddon() then

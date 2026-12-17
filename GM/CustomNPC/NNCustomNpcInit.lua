@@ -1,4 +1,4 @@
---[[ GM/CustomNPC/NNCustomNpcInit.lua — серверный AIO для custom NPC ]]
+--[[ GM/CustomNPC/NNCustomNpcInit.lua - серверный AIO для custom NPC ]]
 
 if not _G.NN_BOOTSTRAP_ACTIVE then return end
 

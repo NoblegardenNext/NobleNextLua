@@ -1,4 +1,4 @@
---[[ GM/Army/NNArmyInit.lua — Army Controller (выделение и команды NPC) ]]
+--[[ GM/Army/NNArmyInit.lua - Army Controller (выделение и команды NPC) ]]
 
 if not _G.NN_BOOTSTRAP_ACTIVE then return end
 
@@ -52,7 +52,7 @@ local function SafeGetCreature(info, map)
     return map:GetWorldObject(creatureGUID)
 end
 
--- AIO payloads are untrusted: reject NaN and ±infinity before any math.
+-- AIO payloads are untrusted: reject NaN and +/-infinity before any math.
 local function IsFiniteNumber(value)
     return type(value) == "number" and value == value and math.abs(value) ~= math.huge
 end
@@ -116,7 +116,7 @@ local function OnNPCSelectSpawn(event, creature, summoner)
     local markerEntry = creature:GetEntry()
     local range = 0
     if markerEntry == NPC_SEL_2 then
-        range = -1 -- GetCreaturesInRange(-1, 0, 0, 1) → 2 ярда
+        range = -1 -- GetCreaturesInRange(-1, 0, 0, 1) -> 2 ярда
     elseif markerEntry == NPC_SEL_5 then
         range = 2.5
     else

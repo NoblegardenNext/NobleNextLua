@@ -915,7 +915,7 @@ local function RollSelectedNpc(player, args)
     local draft, roll = M.ExecuteStatRoll(profile,key,false,nil,profile.stats.debuff_fatigue or 0)
     if not draft then Abort(player,requestId,record,roll); return end
     local issuer = player:GetGUID()
-    local message = string.format("%s — %s: 3d6 (%d, %d, %d) %+d = %d",profile.name,def.name,
+    local message = string.format("%s - %s: 3d6 (%d, %d, %d) %+d = %d",profile.name,def.name,
         roll.d1,roll.d2,roll.d3,roll.modifier,roll.total)
     Finish(issuer,requestId,record,{draft},{kind="npc_roll",statKey=key,total=roll.total},nil,function()
         local gm = Player(issuer)

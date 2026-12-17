@@ -1,4 +1,4 @@
---[[ GM/POI/NNPoiInit.lua — bootstrap POI ]]
+--[[ GM/POI/NNPoiInit.lua - bootstrap POI ]]
 if not _G.NN_BOOTSTRAP_ACTIVE then return end
 
 local NobleNext = require("NobleNext")

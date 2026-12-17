@@ -1,6 +1,6 @@
---[[ GM/CustomNPC/NNCustomNpcClient.lua — клиентский AIO для custom NPC
+--[[ GM/CustomNPC/NNCustomNpcClient.lua - клиентский AIO для custom NPC
 
-    Важно: не проверять NN_BOOTSTRAP_ACTIVE до AddAddon — на клиенте флага нет,
+    Важно: не проверять NN_BOOTSTRAP_ACTIVE до AddAddon - на клиенте флага нет,
     иначе handlers не регистрируются (Unknown AIO block handle).
 ]]
 

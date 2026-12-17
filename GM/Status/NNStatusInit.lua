@@ -1,4 +1,4 @@
---[[ GM/Status/NNStatusInit.lua — bootstrap (C++: .nnstatus) ]]
+--[[ GM/Status/NNStatusInit.lua - bootstrap (C++: .nnstatus) ]]
 if not _G.NN_BOOTSTRAP_ACTIVE then return end
 
 local NobleNext = require("NobleNext")
@@ -13,4 +13,4 @@ if not NobleNext.IsMainState() then
 end
 
 NobleNext.RegisterModule("Status", { role = "diagnostics", layer = "GM", core = "Custom/NobleNext/Core" })
-NobleNext.Log("Status", ".nnstatus → C++")
+NobleNext.Log("Status", ".nnstatus -> C++")

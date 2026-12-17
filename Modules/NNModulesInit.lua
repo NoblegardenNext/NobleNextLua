@@ -1,4 +1,4 @@
---[[ Modules/NNModulesInit.lua — bootstrap общих (не GM) модулей ]]
+--[[ Modules/NNModulesInit.lua - bootstrap общих (не GM) модулей ]]
 if not _G.NN_BOOTSTRAP_ACTIVE then return end
 
 local NobleNext = require("NobleNext")
