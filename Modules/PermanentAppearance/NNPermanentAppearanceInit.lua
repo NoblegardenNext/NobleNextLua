@@ -12,7 +12,11 @@ local MAX_DISPLAY_ID = 4294967295
 
 local enabled = type(IsRpsPermanentAppearanceEnabled) == "function" and IsRpsPermanentAppearanceEnabled()
 local ready = enabled and type(RpsCommitAsync) == "function" and type(ApplyRpsPermanentAppearance) == "function"
+-- A partial Eluna API must not hold up the base appearance on login.
 local slotsSupported = ready and type(ApplyRpsAppearanceSlot) == "function"
+    and type(GetRpsActiveAppearanceSlot) == "function"
+    and type(IsRpsAppearanceVisualKit) == "function"
+    and type(WorldDBQueryAsync) == "function"
 local slotFields = { morph = "SMorph", size = "SSize", effect = "SEffect" }
 local slotColumns = {}
 for slot = 1, 3 do
@@ -170,7 +174,7 @@ local function buildState(current, guid, row)
     end
 
     local activeSlot = 0
-    if slotsSupported and type(GetRpsActiveAppearanceSlot) == "function" then
+    if slotsSupported then
         activeSlot = GetRpsActiveAppearanceSlot(guid) or 0
     end
 
